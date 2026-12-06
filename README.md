@@ -47,7 +47,7 @@ Please report any issues on the [GitHub repository](https://github.com/ALCops/vs
 
 The ALCops extension simplifies analyzer management through an automated lifecycle:
 
-1. **Activation**: When VS Code starts, the extension automatically activates and checks for existing ALCops analyzers in the AL Language extension's bin/Analyzers folder.
+1. **Activation**: When VS Code starts, the extension automatically activates and checks for existing ALCops analyzers in the AL Language extension's analyzers folder (the flat `bin/` folder on AL 18+, `bin/Analyzers` on older versions).
 
 2. **Version Management**: The extension tracks the currently installed ALCops version and compares it against the available versions based on your selected version channel (stable, beta, or alpha).
 
