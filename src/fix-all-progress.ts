@@ -79,7 +79,8 @@ export function parseRunCodeActionArgs(args: unknown[] | undefined): RunCodeActi
     };
 }
 
-const TITLE_SCOPE_PATTERN = /\bfix all\b.*\bin (document|project|workspace)\.?\s*$/i;
+/** Scope word at the end of the title, optionally followed by text in parentheses and a period. */
+const TITLE_SCOPE_PATTERN = /\bfix all\b.*\bin (document|project|workspace)\b(?:\s*\([^)]*\))?\.?\s*$/i;
 const TITLE_FIX_ALL_PATTERN = /\bfix all\b.*\bin (?:document|project|workspace)\b/i;
 
 function toScope(word: string): FixAllScope {
@@ -315,4 +316,16 @@ export function formatFinishedWithoutChangesMessage(title: string, elapsedMs: nu
 export function formatFailedMessage(title: string, elapsedMs: number, reason: string): string {
     const detail = typeof reason === 'string' && reason.length > 0 ? `: ${reason.replace(/\.+$/, '')}` : '';
     return `${title} failed after ${formatDuration(elapsedMs)}${detail}.`;
+}
+
+/** The edit was applied but could not be summarised. */
+export function formatAppliedUncountedMessage(title: string, elapsedMs: number): string {
+    return `${title} applied changes (${formatDuration(elapsedMs)}). ` +
+        'Files are open and unsaved. Save All saves every unsaved file in this window.';
+}
+
+/** The run ended while an edit that could not be attributed to it passed through. */
+export function formatFinishedUncountedMessage(title: string, elapsedMs: number): string {
+    return `${title} finished (${formatDuration(elapsedMs)}); ALCops could not count the changes. ` +
+        'Files may be open and unsaved.';
 }

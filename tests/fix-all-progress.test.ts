@@ -5,7 +5,9 @@ import {
     RUN_CODE_ACTION_COMMAND,
     formatApplyingMessage,
     formatDuration,
+    formatAppliedUncountedMessage,
     formatFailedMessage,
+    formatFinishedUncountedMessage,
     formatFinishedWithoutChangesMessage,
     formatNotAppliedMessage,
     formatProgressTitle,
@@ -60,6 +62,13 @@ describe('resolveScope', () => {
         expect(resolveScope('abc', "Fix the issue fix all 'LC0001' in workspace")).toBe('Workspace');
         expect(resolveScope('abc', "Fix the issue fix all 'LC0001' in project")).toBe('Project');
         expect(resolveScope('abc', "Fix the issue fix all 'LC0001' in document.")).toBe('Document');
+    });
+
+    it('tolerates trailing text in parentheses and a trailing period after the scope', () => {
+        expect(resolveScope('abc', "Fix fix all 'LC0001' in workspace (preview)")).toBe('Workspace');
+        expect(resolveScope('abc', "Fix fix all 'LC0001' in project (experimental).")).toBe('Project');
+        expect(resolveScope('abc', "Fix fix all 'LC0001' in project.")).toBe('Project');
+        expect(resolveScope('abc', "Fix fix all 'LC0001' in project and more")).toBeNull();
     });
 
     it('prefers the title over a misleading identifier suffix', () => {
@@ -267,6 +276,18 @@ describe('summary messages', () => {
             `${title} changed 2 files (5s). Files are open and unsaved. Save All saves every unsaved file in this window.`
         );
         expect(formatSummaryMessage(title, { files: 1, edits: 0 }, 5_000)).toContain('changed 1 file (5s).');
+    });
+
+    it('reports an applied edit whose changes could not be counted', () => {
+        expect(formatAppliedUncountedMessage(title, 5_000)).toBe(
+            `${title} applied changes (5s). Files are open and unsaved. Save All saves every unsaved file in this window.`
+        );
+    });
+
+    it('reports a run that ended after an unattributed edit', () => {
+        expect(formatFinishedUncountedMessage(title, 5_000)).toBe(
+            `${title} finished (5s); ALCops could not count the changes. Files may be open and unsaved.`
+        );
     });
 
     it('reports a failed command', () => {

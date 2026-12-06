@@ -11,6 +11,8 @@ import {
     formatApplyingMessage,
     formatDuration,
     formatFailedMessage,
+    formatAppliedUncountedMessage,
+    formatFinishedUncountedMessage,
     formatFinishedWithoutChangesMessage,
     formatNotAppliedMessage,
     formatProgressTitle,
@@ -39,6 +41,8 @@ const SETTING_SECTION = 'alcops';
 const SETTING_KEY = 'showCodeActionProgress';
 const SAVE_ALL = 'Save All';
 const COMPUTING_MESSAGE = 'Computing changes… this can take several minutes on large projects and cannot be cancelled.';
+/** How long to wait for a workspace edit after the command already settled. */
+const SETTLED_GRACE_MS = 750;
 /** `State.Running` from `vscode-languageclient`. */
 const CLIENT_STATE_RUNNING = 2;
 
@@ -58,9 +62,10 @@ interface RawLanguageClient {
     onDidChangeState?: (listener: (event: { oldState?: unknown; newState?: unknown }) => void) => { dispose(): unknown };
 }
 
+/** `counts` is undefined when the workspace edit could not be summarised. */
 type ApplyOutcome =
-    | { kind: 'applied'; counts: EditCounts }
-    | { kind: 'rejected'; counts: EditCounts; reason?: string }
+    | { kind: 'applied'; counts?: EditCounts }
+    | { kind: 'rejected'; reason?: string }
     | { kind: 'disposed' };
 
 type RunEnd = ApplyOutcome | { kind: 'settled' } | { kind: 'failed'; reason: string } | { kind: 'client-stopped' };
@@ -70,8 +75,15 @@ interface Run {
     scope: FixAllScope;
     title: string;
     startedAt: number;
-    /** Set once the workspace edit for this run arrived. */
+    /** True once the workspace edit for this run arrived. */
+    editArrived: boolean;
+    /** Resolves when the workspace edit for this run arrives. */
+    editArrivedPromise: Promise<void>;
+    resolveEditArrived: () => void;
+    /** Counts of the workspace edit; undefined until it arrives or when it could not be summarised. */
     counts?: EditCounts;
+    /** An applyEdit without this run's label passed through while the run was in flight. */
+    unattributedEditSeen: boolean;
     /** Called when the workspace edit arrives, to update the toast. */
     onApplying?: (counts: EditCounts) => void;
     applied: Promise<ApplyOutcome>;
@@ -126,7 +138,6 @@ export class CodeActionProgressTracker implements vscode.Disposable {
     private readonly titleCache = new CodeActionTitleCache();
     /** In-flight bulk runs by identifier; oldest first. */
     private readonly runs = new Map<string, Run[]>();
-    private readonly hookedClients = new WeakSet<object>();
     private readonly hooks: Hook[] = [];
     private readonly loggedReasons = new Set<string>();
     private retryDisposables: vscode.Disposable[] = [];
@@ -217,11 +228,7 @@ export class CodeActionProgressTracker implements vscode.Disposable {
                 this.logOnce(raw);
                 return;
             }
-            if (this.hookedClients.has(raw)) {
-                return;
-            }
             this.hook(raw);
-            this.hookedClients.add(raw);
             this.disposeRetries();
             log.info('Fix-all progress feedback is enabled for AL code actions.');
         } catch (error) {
@@ -279,7 +286,9 @@ export class CodeActionProgressTracker implements vscode.Disposable {
                 ? await (chainedProvideCodeActions as ProvideCodeActionsMiddleware)(document, range, context, token, next)
                 : await next(document, range, context, token);
             try {
-                this.titleCache.remember(result ?? []);
+                if (!this.disposed) {
+                    this.titleCache.remember(result ?? []);
+                }
             } catch (error) {
                 log.debug(`Fix-all progress: could not cache code action titles (${formatError(error)}).`);
             }
@@ -289,6 +298,7 @@ export class CodeActionProgressTracker implements vscode.Disposable {
         const applyEdit: ApplyWorkspaceEditHandler = (params) => {
             const run = this.findRunForApplyEdit(params);
             if (!run) {
+                this.noteUnattributedEdit(params);
                 return originalApplyEdit.call(raw, params);
             }
             return this.applyEditForRun(run, params, () => originalApplyEdit.call(raw, params));
@@ -342,7 +352,7 @@ export class CodeActionProgressTracker implements vscode.Disposable {
     /** Register an in-flight run for a bulk fix-all, or return undefined to pass through. */
     private startRun(args: unknown[]): Run | undefined {
         try {
-            if (!this.isEnabled()) {
+            if (this.disposed || !this.isEnabled()) {
                 return undefined;
             }
             const parsed = parseRunCodeActionArgs(args);
@@ -352,8 +362,15 @@ export class CodeActionProgressTracker implements vscode.Disposable {
             const cachedTitle = this.titleCache.get(parsed.identifier);
             const scope = resolveScope(parsed.identifier, cachedTitle);
             if (!scope || !isBulkScope(scope)) {
+                if (cachedTitle !== undefined && isBulkScope(resolveScope(parsed.identifier))) {
+                    log.debug(`Fix-all progress: skipped '${parsed.identifier}', title '${cachedTitle}' is not a fix-all title.`);
+                }
                 return undefined;
             }
+            let resolveEditArrived: () => void = () => undefined;
+            const editArrivedPromise = new Promise<void>((resolve) => {
+                resolveEditArrived = resolve;
+            });
             let resolveApplied: (outcome: ApplyOutcome) => void = () => undefined;
             const applied = new Promise<ApplyOutcome>((resolve) => {
                 resolveApplied = resolve;
@@ -363,6 +380,10 @@ export class CodeActionProgressTracker implements vscode.Disposable {
                 scope,
                 title: formatProgressTitle(scope, cachedTitle),
                 startedAt: Date.now(),
+                editArrived: false,
+                editArrivedPromise,
+                resolveEditArrived,
+                unattributedEditSeen: false,
                 applied,
                 resolveApplied,
             };
@@ -392,36 +413,52 @@ export class CodeActionProgressTracker implements vscode.Disposable {
     }
 
     /**
-     * The AL server sets `params.label` to the code action identifier. Match on
-     * it; only when no label is present, fall back to the single in-flight run
-     * (with several runs in flight the edit cannot be attributed safely).
+     * The AL server sends `workspace/applyEdit` only from `al/runCodeAction` and
+     * always sets `params.label` to the code action identifier. An edit is
+     * attributed only when its label equals an in-flight run identifier (the
+     * oldest such run still waiting for its edit); everything else passes
+     * through untouched.
      */
     private findRunForApplyEdit(params: unknown): Run | undefined {
         try {
-            if (this.runs.size === 0 || !isObject(params)) {
+            if (this.runs.size === 0 || !isObject(params) || typeof params.label !== 'string') {
                 return undefined;
             }
-            const label = params.label;
-            if (typeof label === 'string') {
-                return (this.runs.get(label) ?? []).find((run) => run.counts === undefined);
-            }
-            if (label !== undefined && label !== null) {
-                return undefined;
-            }
-            const all = [...this.runs.values()].flat();
-            return all.length === 1 && all[0].counts === undefined ? all[0] : undefined;
+            return (this.runs.get(params.label) ?? []).find((run) => !run.editArrived);
         } catch {
             return undefined;
         }
     }
 
+    /** Flag in-flight runs when an edit we could not attribute passes through. */
+    private noteUnattributedEdit(params: unknown): void {
+        try {
+            if (this.runs.size === 0) {
+                return;
+            }
+            const inFlight = [...this.runs.values()].flat();
+            if (inFlight.some((run) => !run.unattributedEditSeen)) {
+                const label = isObject(params) ? params.label : undefined;
+                log.debug(`Fix-all progress: applyEdit with label ${JSON.stringify(label) ?? 'undefined'} does not match in-flight runs [${[...this.runs.keys()].join(', ')}].`);
+            }
+            for (const run of inFlight) {
+                run.unattributedEditSeen = true;
+            }
+        } catch {
+            // Never throw from the applyEdit hook.
+        }
+    }
+
     private applyEditForRun(run: Run, params: unknown, apply: () => unknown): unknown {
-        let counts: EditCounts = { files: 0, edits: 0 };
+        run.editArrived = true;
+        run.resolveEditArrived();
+        let counts: EditCounts | undefined;
         try {
             counts = summarizeEdit(params);
             run.counts = counts;
             run.onApplying?.(counts);
         } catch (error) {
+            // Leave counts undefined: unknown is reported differently from zero.
             log.debug(`Fix-all progress: could not summarise the workspace edit (${formatError(error)}).`);
         }
 
@@ -429,19 +466,19 @@ export class CodeActionProgressTracker implements vscode.Disposable {
         try {
             result = apply();
         } catch (error) {
-            run.resolveApplied({ kind: 'rejected', counts, reason: formatError(error) });
+            run.resolveApplied({ kind: 'rejected', reason: formatError(error) });
             throw error;
         }
         Promise.resolve(result).then(
             (value) => {
                 if (isObject(value) && value.applied === false) {
                     const reason = typeof value.failureReason === 'string' ? value.failureReason : undefined;
-                    run.resolveApplied({ kind: 'rejected', counts, reason });
+                    run.resolveApplied({ kind: 'rejected', reason });
                 } else {
                     run.resolveApplied({ kind: 'applied', counts });
                 }
             },
-            (error: unknown) => run.resolveApplied({ kind: 'rejected', counts, reason: formatError(error) })
+            (error: unknown) => run.resolveApplied({ kind: 'rejected', reason: formatError(error) })
         );
         return result;
     }
@@ -456,10 +493,8 @@ export class CodeActionProgressTracker implements vscode.Disposable {
             result = invoke();
         } catch (error) {
             this.removeRun(run);
-            const end: RunEnd = { kind: 'failed', reason: formatError(error) };
-            run.resolveApplied({ kind: 'disposed' });
             try {
-                this.reportEnd(run, end);
+                this.reportEnd(run, { kind: 'failed', reason: formatError(error) });
             } catch {
                 // Never let reporting replace the original error.
             }
@@ -506,8 +541,12 @@ export class CodeActionProgressTracker implements vscode.Disposable {
                         nextSettled,
                         clientLeftRunning,
                     ]);
+                    // An early command response may race a just-sent edit: give the edit a short grace period.
+                    if (first.kind === 'settled' && !run.editArrived) {
+                        await waitForEdit(run, SETTLED_GRACE_MS);
+                    }
                     // The command may settle while an edit that already arrived is still being applied.
-                    if ((first.kind === 'settled' || first.kind === 'failed' || first.kind === 'client-stopped') && run.counts) {
+                    if ((first.kind === 'settled' || first.kind === 'failed' || first.kind === 'client-stopped') && run.editArrived) {
                         return run.applied;
                     }
                     return first;
@@ -527,14 +566,16 @@ export class CodeActionProgressTracker implements vscode.Disposable {
         const elapsed = formatDuration(elapsedMs);
         switch (end.kind) {
             case 'applied': {
-                log.info(`Fix-all finished: ${run.identifier} (${run.scope}), ${end.counts.edits} edits in ${end.counts.files} files, ${elapsed}.`);
-                const summary = formatSummaryMessage(run.title, end.counts, elapsedMs);
-                if (end.counts.files > 0 || end.counts.edits > 0) {
-                    void vscode.window.showInformationMessage(summary, SAVE_ALL).then((choice) => {
-                        if (choice === SAVE_ALL) {
-                            void vscode.commands.executeCommand('workbench.action.files.saveAll');
-                        }
-                    });
+                const counts = end.counts;
+                if (!counts) {
+                    log.info(`Fix-all finished: ${run.identifier} (${run.scope}), changes not counted, ${elapsed}.`);
+                    showSaveAllMessage(formatAppliedUncountedMessage(run.title, elapsedMs));
+                    break;
+                }
+                log.info(`Fix-all finished: ${run.identifier} (${run.scope}), ${counts.edits} edits in ${counts.files} files, ${elapsed}.`);
+                const summary = formatSummaryMessage(run.title, counts, elapsedMs);
+                if (counts.files > 0 || counts.edits > 0) {
+                    showSaveAllMessage(summary);
                 } else {
                     showTimedMessage(summary);
                 }
@@ -546,6 +587,11 @@ export class CodeActionProgressTracker implements vscode.Disposable {
                 break;
             case 'settled':
             case 'client-stopped':
+                if (run.unattributedEditSeen) {
+                    log.info(`Fix-all finished: ${run.identifier} (${run.scope}), an edit arrived that could not be attributed, ${elapsed}.`);
+                    showTimedMessage(formatFinishedUncountedMessage(run.title, elapsedMs));
+                    break;
+                }
                 log.info(`Fix-all ended without an edit: ${run.identifier} (${run.scope}), ${elapsed}${end.kind === 'client-stopped' ? ', AL language server stopped' : ''}.`);
                 showTimedMessage(formatFinishedWithoutChangesMessage(run.title, elapsedMs));
                 break;
@@ -555,6 +601,32 @@ export class CodeActionProgressTracker implements vscode.Disposable {
                 break;
             case 'disposed':
                 break;
+        }
+    }
+}
+
+/** Show a summary with a Save All button that saves every unsaved file. */
+function showSaveAllMessage(message: string): void {
+    void vscode.window.showInformationMessage(message, SAVE_ALL).then((choice) => {
+        if (choice === SAVE_ALL) {
+            void vscode.commands.executeCommand('workbench.action.files.saveAll');
+        }
+    });
+}
+
+/** Resolve when the run's edit arrives or after `ms`, whichever comes first. */
+async function waitForEdit(run: Run, ms: number): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+        await Promise.race([
+            run.editArrivedPromise,
+            new Promise<void>((resolve) => {
+                timer = setTimeout(resolve, ms);
+            }),
+        ]);
+    } finally {
+        if (timer !== undefined) {
+            clearTimeout(timer);
         }
     }
 }
