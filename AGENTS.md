@@ -93,7 +93,7 @@ Every pull request that introduces user-facing changes, bug fixes, refactors, or
 
 NuGet.org only shows clients in its [per-package download statistics](https://www.nuget.org/stats/packages/ALCops.Analyzers?groupby=ClientName&groupby=ClientVersion) when the User-Agent matches a pattern in NuGetGallery's `knownclients.yaml`; any custom `Product/Version` string is classified as "Other" and hidden. Mimicking the known `NuGet VS VSIX` client makes the extension's downloads visible, and the ALCops version number tells them apart from the real client.
 
-The full research note (how NuGet.org parses User-Agents, what was tested, the alternative of a NuGetGallery PR, and the plan for the Azure DevOps extension) is in [docs/nuget-useragent.md](docs/nuget-useragent.md).
+Before changing anything related to the User-Agent or NuGet requests in `src/downloader.ts`, read [docs/nuget-useragent.md](docs/nuget-useragent.md). It is the full research note: how NuGet.org parses User-Agents, what was tested, the alternative of a NuGetGallery PR, and the plan for the Azure DevOps extension.
 
 ## PR Checklist
 
