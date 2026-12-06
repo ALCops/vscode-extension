@@ -4,7 +4,7 @@ All notable changes to the ALCops extension will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.5.0] - 2026-12-06
 
 ### Added
 - Progress notification for long-running "fix all … in project/workspace" code actions: shows that the AL Language server is computing the changes, then how many edits are applied to how many files, and finishes with a summary and a Save All shortcut. Can be turned off with `alcops.showCodeActionProgress` ([#89](https://github.com/ALCops/vscode-extension/issues/89), [#90](https://github.com/ALCops/vscode-extension/issues/90))
