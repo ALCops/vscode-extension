@@ -304,7 +304,7 @@ export function formatSummaryMessage(title: string, counts: EditCounts, elapsedM
 /** The edit reached VS Code but was rejected (e.g. a document changed meanwhile). */
 export function formatNotAppliedMessage(title: string, elapsedMs: number, reason?: string): string {
     const detail = typeof reason === 'string' && reason.length > 0 ? ` ${reason.replace(/\.+$/, '')}.` : '';
-    return `${title}: No changes were applied (${formatDuration(elapsedMs)}).${detail}`;
+    return `${title}: VS Code did not apply the edit (${formatDuration(elapsedMs)}).${detail} Check for unsaved changes.`;
 }
 
 /** The command ended (or the AL Language server stopped) without sending an edit. */

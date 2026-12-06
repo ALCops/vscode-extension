@@ -296,9 +296,9 @@ describe('summary messages', () => {
     });
 
     it('reports a rejected edit, with and without a reason', () => {
-        expect(formatNotAppliedMessage(title, 5_000)).toBe(`${title}: No changes were applied (5s).`);
+        expect(formatNotAppliedMessage(title, 5_000)).toBe(`${title}: VS Code did not apply the edit (5s). Check for unsaved changes.`);
         expect(formatNotAppliedMessage(title, 5_000, 'Document version mismatch.'))
-            .toBe(`${title}: No changes were applied (5s). Document version mismatch.`);
+            .toBe(`${title}: VS Code did not apply the edit (5s). Document version mismatch. Check for unsaved changes.`);
     });
 
     it('reports a run that ended without an edit', () => {
