@@ -45,7 +45,7 @@ npm ci
 │   ├── auto-updater.ts           # Update lifecycle: check, notify, install
 │   ├── version-manager.ts        # Tracks installed version, check intervals, reinstall logic
 │   ├── downloader.ts             # Downloads and extracts NuGet packages from nuget.org
-│   ├── manifest-manager.ts       # Reads/writes .alcops-manifest.json in the Analyzers folder
+│   ├── manifest-manager.ts       # Reads/writes .alcops-manifest.json in the analyzers folder
 │   ├── code-analyzers-manager.ts # Discovers analyzers from manifest, manages quick-pick list
 │   ├── status-bar-manager.ts     # Status bar item showing active analyzer count
 │   ├── dotnet-parser.ts          # Scans the compiler DLL for TargetFrameworkAttribute to detect TFM
@@ -161,7 +161,7 @@ sequenceDiagram
 ### Key Design Decisions
 
 - **InstallationMutex:** All downloads go through a single mutex in `downloader.ts`. This prevents race conditions when multiple triggers (startup check, manual command, background timer) try to install simultaneously.
-- **File staging with rollback:** `file-staging.ts` backs up existing DLLs before overwriting. On partial failure, it rolls back to the previous state. This avoids leaving the Analyzers folder in a broken state.
+- **File staging with rollback:** `file-staging.ts` backs up existing DLLs before overwriting. On partial failure, it rolls back to the previous state. This avoids leaving the analyzers folder in a broken state.
 - **Locked file handling:** On Windows, the AL Language extension locks analyzer DLLs while active. The extension detects this and offers to defer the update to the next startup, or close and relaunch VS Code.
 - **Target framework detection:** Rather than hardcoding which .NET TFM to use, `dotnet-parser.ts` scans `Microsoft.Dynamics.Nav.CodeAnalysis.dll` for the `TargetFrameworkAttribute` metadata string with `Buffer.indexOf()` (no PE parsing, no .NET runtime) to determine the correct `lib/` subfolder from the NuGet package.
 - **Zero-dependency zip extraction:** Uses `fflate` (pure JS, zero transitive dependencies) instead of `unzipper` to avoid bundling issues with optional AWS SDK requires.
