@@ -1,7 +1,3 @@
----
-applyTo: '**'
----
-
 # NuGet User-Agent for Azure DevOps Extension
 
 ## Context
