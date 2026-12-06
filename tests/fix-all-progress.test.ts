@@ -5,6 +5,7 @@ import {
     RUN_CODE_ACTION_COMMAND,
     formatApplyingMessage,
     formatDuration,
+    formatFailedMessage,
     formatFinishedWithoutChangesMessage,
     formatNotAppliedMessage,
     formatProgressTitle,
@@ -71,7 +72,12 @@ describe('resolveScope', () => {
         expect(resolveScope('LC0001Workspace')).toBe('Workspace');
         expect(resolveScope('LC0001Project')).toBe('Project');
         expect(resolveScope('LC0001Document')).toBe('Document');
-        expect(resolveScope('LC0001Project', 'Some unrelated title')).toBe('Project');
+    });
+
+    it('does not use the identifier suffix when a non-fix-all title is cached', () => {
+        expect(resolveScope('ConvertToProject', 'Convert to project')).toBeNull();
+        expect(resolveScope('ConvertToProject')).toBe('Project');
+        expect(resolveScope('LC0001Project', 'Some unrelated title')).toBeNull();
     });
 
     it('returns null when no scope can be determined', () => {
@@ -254,6 +260,18 @@ describe('summary messages', () => {
 
     it('reports zero changes', () => {
         expect(formatSummaryMessage(title, { files: 0, edits: 0 }, 5_000)).toBe(`${title} made no changes (5s).`);
+    });
+
+    it('reports resource-only edits as changed files', () => {
+        expect(formatSummaryMessage(title, { files: 2, edits: 0 }, 5_000)).toBe(
+            `${title} changed 2 files (5s). Files are open and unsaved. Save All saves every unsaved file in this window.`
+        );
+        expect(formatSummaryMessage(title, { files: 1, edits: 0 }, 5_000)).toContain('changed 1 file (5s).');
+    });
+
+    it('reports a failed command', () => {
+        expect(formatFailedMessage(title, 242_000, 'Request failed.')).toBe(`${title} failed after 4m 2s: Request failed.`);
+        expect(formatFailedMessage(title, 242_000, '')).toBe(`${title} failed after 4m 2s.`);
     });
 
     it('reports a rejected edit, with and without a reason', () => {

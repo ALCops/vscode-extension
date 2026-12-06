@@ -96,16 +96,15 @@ function toScope(word: string): FixAllScope {
 /**
  * Determine the fix-all scope of a code action.
  *
- * The cached title is preferred because it is unambiguous. The identifier
- * suffix is a heuristic fallback: an equivalence key could itself end in one of
- * the scope words.
+ * A cached title is authoritative: when it is not a fix-all title the action
+ * is not a fix-all, even if the identifier happens to end in a scope word. The
+ * identifier suffix is a heuristic used only when no title is cached, because
+ * an equivalence key could itself end in one of the scope words.
  */
 export function resolveScope(identifier: string, cachedTitle?: string): FixAllScope | null {
     if (typeof cachedTitle === 'string') {
         const match = TITLE_SCOPE_PATTERN.exec(cachedTitle);
-        if (match) {
-            return toScope(match[1]);
-        }
+        return match ? toScope(match[1]) : null;
     }
     if (typeof identifier !== 'string') {
         return null;
@@ -289,8 +288,13 @@ export function formatDuration(ms: number): string {
  */
 export function formatSummaryMessage(title: string, counts: EditCounts, elapsedMs: number): string {
     const duration = formatDuration(elapsedMs);
-    if (counts.edits === 0) {
+    if (counts.files === 0 && counts.edits === 0) {
         return `${title} made no changes (${duration}).`;
+    }
+    if (counts.edits === 0) {
+        // Resource operations only (create/rename/delete file)
+        return `${title} changed ${plural(counts.files, 'file', 'files')} (${duration}). ` +
+            'Files are open and unsaved. Save All saves every unsaved file in this window.';
     }
     return `${title} applied ${plural(counts.edits, 'edit', 'edits')} to ${plural(counts.files, 'file', 'files')} (${duration}). ` +
         'Files are open and unsaved. Save All saves every unsaved file in this window.';
@@ -305,4 +309,10 @@ export function formatNotAppliedMessage(title: string, elapsedMs: number, reason
 /** The command ended (or the AL Language server stopped) without sending an edit. */
 export function formatFinishedWithoutChangesMessage(title: string, elapsedMs: number): string {
     return `${title} finished without applying changes (${formatDuration(elapsedMs)}).`;
+}
+
+/** The command failed, e.g. `ALCops: fix all 'LC0001' in workspace failed after 4m 2s: <reason>` */
+export function formatFailedMessage(title: string, elapsedMs: number, reason: string): string {
+    const detail = typeof reason === 'string' && reason.length > 0 ? `: ${reason.replace(/\.+$/, '')}` : '';
+    return `${title} failed after ${formatDuration(elapsedMs)}${detail}.`;
 }

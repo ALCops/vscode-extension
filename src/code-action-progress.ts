@@ -10,6 +10,7 @@ import {
     RUN_CODE_ACTION_COMMAND,
     formatApplyingMessage,
     formatDuration,
+    formatFailedMessage,
     formatFinishedWithoutChangesMessage,
     formatNotAppliedMessage,
     formatProgressTitle,
@@ -62,7 +63,7 @@ type ApplyOutcome =
     | { kind: 'rejected'; counts: EditCounts; reason?: string }
     | { kind: 'disposed' };
 
-type RunEnd = ApplyOutcome | { kind: 'settled' } | { kind: 'client-stopped' };
+type RunEnd = ApplyOutcome | { kind: 'settled' } | { kind: 'failed'; reason: string } | { kind: 'client-stopped' };
 
 interface Run {
     identifier: string;
@@ -129,6 +130,8 @@ export class CodeActionProgressTracker implements vscode.Disposable {
     private readonly hooks: Hook[] = [];
     private readonly loggedReasons = new Set<string>();
     private retryDisposables: vscode.Disposable[] = [];
+    /** `activate()` on the AL extension is requested at most once. */
+    private activationRequested = false;
     private disposed = false;
 
     constructor(context: vscode.ExtensionContext) {
@@ -138,7 +141,12 @@ export class CodeActionProgressTracker implements vscode.Disposable {
                 vscode.extensions.onDidChange(() => this.tryHook()),
                 vscode.workspace.onDidOpenTextDocument((document) => {
                     if (document.languageId === 'al') {
-                        this.tryHook();
+                        this.tryHook(true);
+                    }
+                }),
+                vscode.window.onDidChangeActiveTextEditor((editor) => {
+                    if (editor?.document.languageId === 'al') {
+                        this.tryHook(true);
                     }
                 })
             );
@@ -181,7 +189,15 @@ export class CodeActionProgressTracker implements vscode.Disposable {
         this.retryDisposables = [];
     }
 
-    private tryHook(): void {
+    /**
+     * Hook the AL language client once. Retry listeners stay alive until this
+     * succeeds (e.g. while AL is inactive or has no client without a workspace folder).
+     *
+     * @param alDocumentTrigger true when called because an AL document was opened or focused.
+     */
+    private tryHook(alDocumentTrigger = false): void {
+        // Hooking once is enough: AL creates its LanguageClient exactly once per activation and never
+        // calls restart(); crash restarts reuse the same instance and the same live middleware object.
         if (this.disposed || this.hooks.length > 0) {
             return;
         }
@@ -193,6 +209,7 @@ export class CodeActionProgressTracker implements vscode.Disposable {
             }
             if (!alExtension.isActive) {
                 this.logOnce('AL Language extension is not active yet');
+                this.awaitALActivation(alExtension, alDocumentTrigger);
                 return;
             }
             const raw = resolveRawClient(alExtension.exports);
@@ -209,6 +226,30 @@ export class CodeActionProgressTracker implements vscode.Disposable {
             log.info('Fix-all progress feedback is enabled for AL code actions.');
         } catch (error) {
             this.logOnce(`hooking the AL language client failed (${formatError(error)})`);
+        }
+    }
+
+    /**
+     * When an AL document is open, AL is already activating itself (`onLanguage:al`); calling
+     * `activate()` only awaits that activation. Never called when no AL document is open.
+     */
+    private awaitALActivation(alExtension: vscode.Extension<unknown>, alDocumentTrigger: boolean): void {
+        if (this.activationRequested) {
+            return;
+        }
+        const alDocumentOpen = alDocumentTrigger ||
+            vscode.workspace.textDocuments.some((document) => document.languageId === 'al');
+        if (!alDocumentOpen) {
+            return;
+        }
+        this.activationRequested = true;
+        try {
+            Promise.resolve(alExtension.activate()).then(
+                () => this.tryHook(),
+                (error: unknown) => this.logOnce(`AL Language extension activation failed (${formatError(error)})`)
+            );
+        } catch (error) {
+            this.logOnce(`AL Language extension activation failed (${formatError(error)})`);
         }
     }
 
@@ -253,28 +294,42 @@ export class CodeActionProgressTracker implements vscode.Disposable {
             return this.applyEditForRun(run, params, () => originalApplyEdit.call(raw, params));
         };
 
-        middleware.executeCommand = executeCommand;
-        middleware.provideCodeActions = provideCodeActions;
-        Object.defineProperty(raw, 'handleApplyWorkspaceEdit', {
-            value: applyEdit,
-            writable: true,
-            configurable: true,
-            enumerable: false,
-        });
-
-        this.hooks.push({
+        const hook: Hook = {
             raw, middleware, executeCommand, provideCodeActions, applyEdit,
             previousExecuteCommand, previousProvideCodeActions, previousApplyEdit,
-        });
+        };
+
+        // Patch all three or none: on failure restore whatever was already patched, so a
+        // later retry starts from the original values and cannot wrap our own hooks.
+        try {
+            middleware.executeCommand = executeCommand;
+            middleware.provideCodeActions = provideCodeActions;
+            Object.defineProperty(raw, 'handleApplyWorkspaceEdit', {
+                value: applyEdit,
+                writable: true,
+                configurable: true,
+                enumerable: false,
+            });
+        } catch (error) {
+            this.unhook(hook);
+            throw error;
+        }
+
+        this.hooks.push(hook);
     }
 
     private unhook(hook: Hook): void {
-        try {
-            restoreProperty(hook.middleware, 'executeCommand', hook.executeCommand, hook.previousExecuteCommand);
-            restoreProperty(hook.middleware, 'provideCodeActions', hook.provideCodeActions, hook.previousProvideCodeActions);
-            restoreProperty(hook.raw as unknown as Record<string, unknown>, 'handleApplyWorkspaceEdit', hook.applyEdit, hook.previousApplyEdit);
-        } catch (error) {
-            log.debug(`Fix-all progress: could not restore the AL language client (${formatError(error)}).`);
+        const restores: [Record<string, unknown>, string, unknown, PropertyDescriptor | undefined][] = [
+            [hook.middleware, 'executeCommand', hook.executeCommand, hook.previousExecuteCommand],
+            [hook.middleware, 'provideCodeActions', hook.provideCodeActions, hook.previousProvideCodeActions],
+            [hook.raw as unknown as Record<string, unknown>, 'handleApplyWorkspaceEdit', hook.applyEdit, hook.previousApplyEdit],
+        ];
+        for (const [target, key, ours, previous] of restores) {
+            try {
+                restoreProperty(target, key, ours, previous);
+            } catch (error) {
+                log.debug(`Fix-all progress: could not restore ${key} on the AL language client (${formatError(error)}).`);
+            }
         }
     }
 
@@ -338,7 +393,8 @@ export class CodeActionProgressTracker implements vscode.Disposable {
 
     /**
      * The AL server sets `params.label` to the code action identifier. Match on
-     * it; only when no label is present, fall back to the oldest in-flight run.
+     * it; only when no label is present, fall back to the single in-flight run
+     * (with several runs in flight the edit cannot be attributed safely).
      */
     private findRunForApplyEdit(params: unknown): Run | undefined {
         try {
@@ -346,12 +402,14 @@ export class CodeActionProgressTracker implements vscode.Disposable {
                 return undefined;
             }
             const label = params.label;
-            const candidates = typeof label === 'string'
-                ? (this.runs.get(label) ?? [])
-                : label === undefined || label === null
-                    ? [...this.runs.values()].flat().sort((a, b) => a.startedAt - b.startedAt)
-                    : [];
-            return candidates.find((run) => run.counts === undefined);
+            if (typeof label === 'string') {
+                return (this.runs.get(label) ?? []).find((run) => run.counts === undefined);
+            }
+            if (label !== undefined && label !== null) {
+                return undefined;
+            }
+            const all = [...this.runs.values()].flat();
+            return all.length === 1 && all[0].counts === undefined ? all[0] : undefined;
         } catch {
             return undefined;
         }
@@ -398,17 +456,26 @@ export class CodeActionProgressTracker implements vscode.Disposable {
             result = invoke();
         } catch (error) {
             this.removeRun(run);
-            run.resolveApplied({ kind: 'rejected', counts: { files: 0, edits: 0 }, reason: formatError(error) });
+            const end: RunEnd = { kind: 'failed', reason: formatError(error) };
+            run.resolveApplied({ kind: 'disposed' });
+            try {
+                this.reportEnd(run, end);
+            } catch {
+                // Never let reporting replace the original error.
+            }
             throw error;
         }
-        const nextSettled = Promise.resolve(result).then(() => undefined, () => undefined);
+        const nextSettled = Promise.resolve(result).then(
+            (): RunEnd => ({ kind: 'settled' }),
+            (error: unknown): RunEnd => ({ kind: 'failed', reason: formatError(error) })
+        );
         this.showProgress(raw, run, nextSettled).catch((error: unknown) => {
             log.warn(`Fix-all progress failed for ${run.identifier}: ${formatError(error)}`);
         });
         return result;
     }
 
-    private async showProgress(raw: RawLanguageClient, run: Run, nextSettled: Promise<void>): Promise<void> {
+    private async showProgress(raw: RawLanguageClient, run: Run, nextSettled: Promise<RunEnd>): Promise<void> {
         let stateListener: { dispose(): unknown } | undefined;
         const clientLeftRunning = new Promise<RunEnd>((resolve) => {
             try {
@@ -436,11 +503,11 @@ export class CodeActionProgressTracker implements vscode.Disposable {
                     }
                     const first = await Promise.race<RunEnd>([
                         run.applied,
-                        nextSettled.then((): RunEnd => ({ kind: 'settled' })),
+                        nextSettled,
                         clientLeftRunning,
                     ]);
                     // The command may settle while an edit that already arrived is still being applied.
-                    if ((first.kind === 'settled' || first.kind === 'client-stopped') && run.counts) {
+                    if ((first.kind === 'settled' || first.kind === 'failed' || first.kind === 'client-stopped') && run.counts) {
                         return run.applied;
                     }
                     return first;
@@ -462,7 +529,7 @@ export class CodeActionProgressTracker implements vscode.Disposable {
             case 'applied': {
                 log.info(`Fix-all finished: ${run.identifier} (${run.scope}), ${end.counts.edits} edits in ${end.counts.files} files, ${elapsed}.`);
                 const summary = formatSummaryMessage(run.title, end.counts, elapsedMs);
-                if (end.counts.edits > 0) {
+                if (end.counts.files > 0 || end.counts.edits > 0) {
                     void vscode.window.showInformationMessage(summary, SAVE_ALL).then((choice) => {
                         if (choice === SAVE_ALL) {
                             void vscode.commands.executeCommand('workbench.action.files.saveAll');
@@ -481,6 +548,10 @@ export class CodeActionProgressTracker implements vscode.Disposable {
             case 'client-stopped':
                 log.info(`Fix-all ended without an edit: ${run.identifier} (${run.scope}), ${elapsed}${end.kind === 'client-stopped' ? ', AL language server stopped' : ''}.`);
                 showTimedMessage(formatFinishedWithoutChangesMessage(run.title, elapsedMs));
+                break;
+            case 'failed':
+                log.warn(`Fix-all failed: ${run.identifier} (${run.scope}), ${elapsed}: ${end.reason}`);
+                showTimedMessage(formatFailedMessage(run.title, elapsedMs, end.reason));
                 break;
             case 'disposed':
                 break;
