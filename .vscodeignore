@@ -18,6 +18,11 @@ GitVersion.yml
 vsc-extension-quickstart.md
 **/.vscode-test.*
 
+# Agent instructions and internal docs
+AGENTS.md
+CLAUDE.md
+docs/**
+
 # Source maps (not useful in production VSIX)
 dist/**/*.map
 
