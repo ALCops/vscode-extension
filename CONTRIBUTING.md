@@ -52,6 +52,8 @@ npm ci
 │   ├── file-lock-handler.ts      # Detects locked DLLs (Windows EACCES/EPERM/EBUSY)
 │   ├── file-staging.ts           # Atomic file replacement with backup and rollback
 │   ├── al-extension-handler.ts   # Locates the AL extension and prompts for locked files
+│   ├── code-action-progress.ts   # Hooks the AL language client to show fix-all progress
+│   ├── fix-all-progress.ts       # Pure helpers for fix-all progress (scope, edit counts, messages)
 │   ├── vscode-launcher.ts        # Spawns a new VS Code window (cross-platform)
 │   └── utils.ts                  # Shared helpers (formatError)
 ├── dist/                         # esbuild output (gitignored)
@@ -69,6 +71,7 @@ graph LR
     EXT[extension.ts] --> AU[auto-updater.ts]
     EXT --> VM[version-manager.ts]
     EXT --> SBM[status-bar-manager.ts]
+    EXT --> CAP[code-action-progress.ts]
 
     AU --> DL[downloader.ts]
     AU --> VM
@@ -89,6 +92,10 @@ graph LR
     VM --> MM
     VM --> AEH
     AEH --> FLH
+
+    CAP --> FAP[fix-all-progress.ts]
+    CAP --> AEH
+    CAP --> U
 ```
 
 ## Architecture Overview

@@ -109,6 +109,11 @@
           "minimum": 1,
           "maximum": 720,
           "description": "Hours between automatic update checks"
+        },
+        "alcops.showCodeActionProgress": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show a progress notification while a 'fix all in project/workspace' code action runs, and a summary with a Save All shortcut when it finishes."
         }
       }
     }

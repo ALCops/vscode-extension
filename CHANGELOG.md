@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ## [Unreleased]
 
+### Added
+- Progress notification for long-running "fix all … in project/workspace" code actions: shows that the AL Language server is computing the changes, then how many edits are applied to how many files, and finishes with a summary and a Save All shortcut. Can be turned off with `alcops.showCodeActionProgress` ([#89](https://github.com/ALCops/vscode-extension/issues/89), [#90](https://github.com/ALCops/vscode-extension/issues/90))
+
 ### Changed
 - Lower the minimum VS Code version to 1.100.0 (matching the AL Language extension) and exclude `@types/vscode` from Dependabot so the floor is no longer raised by routine dependency bumps ([#79](https://github.com/ALCops/vscode-extension/pull/79))
 - Status bar item now shows a search icon instead of the "ALCops:" label, and has an accessible name for screen readers ([#84](https://github.com/ALCops/vscode-extension/pull/84))
