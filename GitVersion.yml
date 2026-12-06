@@ -1,7 +1,8 @@
+calculation:
+  branches:
+    release:
+      mode: ContinuousDelivery
+      prevent-increment:
+        when-current-commit-tagged: true
+output: {}
 workflow: GitHubFlow/v1
-
-branches:
-  release:
-    mode: ContinuousDelivery
-    prevent-increment:
-      when-current-commit-tagged: true # Use tag value when tagged on release branch
