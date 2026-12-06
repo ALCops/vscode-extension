@@ -20,11 +20,12 @@ Run in VS Code: press F5 to launch the Extension Development Host.
 
 ### Activation and Startup Flow
 
-`extension.ts` is the entry point. On `onStartupFinished`, it creates three core objects:
+`extension.ts` is the entry point. On `onStartupFinished`, it creates four core objects:
 
 1. **VersionManager** — reads `.alcops-manifest.json` from the AL extension's Analyzers folder, tracks installed version, determines if reinstallation is needed (e.g., AL extension updated).
 2. **AutoUpdater** — orchestrates the startup sequence: pending deferred installs → reinstallation check → auto-update check. Queries NuGet for latest version, respects the configured version channel (stable/beta/alpha) and notification mode (auto-install/notify-only/manual). Fires `onDidInstallAnalyzers` event on success.
 3. **StatusBarManager** — shows active analyzer count in the status bar, registers the `alcops.selectCodeAnalyzers` command (quick-pick UI). Subscribes to `onDidInstallAnalyzers` to refresh after installs.
+4. **CodeActionProgressTracker** (`code-action-progress.ts`) — hooks the AL extension's undocumented `vscode-languageclient` instance (`executeCommand`/`provideCodeActions` middleware, `handleApplyWorkspaceEdit`) to show a progress toast and summary for "fix all in project/workspace" code actions; degrades silently when the internals differ. Pure, unit-tested helpers live in `fix-all-progress.ts`.
 
 ### Download Pipeline (`downloader.ts`)
 

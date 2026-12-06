@@ -22,6 +22,7 @@ This extension contributes the following settings:
 * `alcops.updateNotification` (string): How to handle available updates. Options: `auto-install`, `notify-only`, `manual`. (default: `notify-only`)
 * `alcops.versionChannel` (string): Select which release versions to receive. Options: `stable`, `beta`, `alpha`. (default: `stable`)
 * `alcops.checkUpdateInterval` (number): Hours between automatic update checks. Range: 1-720 hours. (default: `24`)
+* `alcops.showCodeActionProgress` (boolean): Show a progress notification while a "fix all in project/workspace" code action runs, and a summary with a Save All shortcut when it finishes. (default: `true`)
 
 Configure these settings in your VS Code `settings.json`:
 
@@ -30,7 +31,8 @@ Configure these settings in your VS Code `settings.json`:
   "alcops.automaticUpdates": true,
   "alcops.updateNotification": "notify-only",
   "alcops.versionChannel": "stable",
-  "alcops.checkUpdateInterval": 24
+  "alcops.checkUpdateInterval": 24,
+  "alcops.showCodeActionProgress": true
 }
 ```
 
@@ -59,6 +61,12 @@ The ALCops extension simplifies analyzer management through an automated lifecyc
 5. **Pending Installation Check**: The extension checks if there's a pending installation from a previous update. If found, it completes the installation and notifies you upon success.
 
 6. **User Control**: You can manually check for updates or trigger installation at any time using the ALCops commands in the VS Code command palette.
+
+### Progress for "fix all" code actions
+
+A "fix all ... in project" or "fix all ... in workspace" code action can run for several minutes on a large codebase, and the AL Language extension shows nothing while it works. ALCops shows a notification while the AL Language server computes the changes (this phase cannot be cancelled and reports no percentage), then how many edits are being applied to how many files. When it finishes you get a summary with a **Save All** button, because the changed files are left open and unsaved. Turn this off with `alcops.showCodeActionProgress`.
+
+This relies on undocumented internals of the AL Language extension. If a future AL version changes them, ALCops silently falls back to the current behaviour (no progress shown); the "ALCops" output channel logs whether the feature is active.
 
 ## Contributing
 

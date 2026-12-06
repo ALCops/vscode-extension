@@ -4,6 +4,7 @@ import * as vscode from 'vscode';
 import { VersionManager } from './version-manager.js';
 import { AutoUpdater } from './auto-updater.js';
 import { StatusBarManager } from './status-bar-manager.js';
+import { CodeActionProgressTracker } from './code-action-progress.js';
 import { initLogger, log } from './logger.js';
 import { gatherVersionInfo, formatClipboardText, formatVersionBanner } from './version-info.js';
 import { showTimedMessage } from './utils.js';
@@ -27,6 +28,9 @@ export async function activate(context: vscode.ExtensionContext) {
 
 	// Initialize status bar manager and wire up the installation event
 	const statusBarManager = new StatusBarManager(context, autoUpdater.onDidInstallAnalyzers);
+
+	// Show progress for long-running "fix all in project/workspace" code actions
+	const codeActionProgressTracker = new CodeActionProgressTracker(context);
 
 	// Perform all startup checks (pending updates, reinstallation, auto-updates)
 	await autoUpdater.performStartupChecks();
@@ -61,6 +65,7 @@ export async function activate(context: vscode.ExtensionContext) {
 
 	context.subscriptions.push(
 		statusBarManager,
+		codeActionProgressTracker,
 		autoUpdater,
 		installLogDisposable,
 		checkUpdatesDisposable,
