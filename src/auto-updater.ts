@@ -1,220 +1,135 @@
 import * as vscode from 'vscode';
 import { VersionManager } from './version-manager.js';
-import { queryLatestVersion, downloadALCopsAnalyzers } from './downloader.js';
+import { queryLatestVersion, downloadALCopsAnalyzers, type InstallOutcome } from './downloader.js';
 import { getPendingUpdate } from './manifest-manager.js';
 import { getAnalyzersPath, getALExtension } from './al-extension-handler.js';
 import { formatError, showTimedMessage } from './utils.js';
 import { log } from './logger.js';
+
+const INSTALL_NOW = 'Install Now';
+const SKIP_VERSION = 'Skip This Version';
+
+/**
+ * Result of {@link AutoUpdater.install}: the downloader's outcome, or `busy` when the
+ * install was refused because another one is still running.
+ */
+export type InstallResult = InstallOutcome | { kind: 'busy'; version: string };
 
 export class AutoUpdater {
     private readonly _onDidInstallAnalyzers = new vscode.EventEmitter<string>();
     /** Fires with the installed version string after every successful analyzer installation. */
     public readonly onDidInstallAnalyzers: vscode.Event<string> = this._onDidInstallAnalyzers.event;
 
+    /** The install currently running, so a second caller does not deploy the same files again. */
+    private inFlightInstall: Promise<InstallResult | null> | undefined;
+
     constructor(private versionManager: VersionManager) { }
 
     /**
-     * Check for updates and handle notifications based on user settings
+     * The single install path. Owns logging, user-facing messages and the install event.
+     * Never throws: failures are logged and reported, and the method returns null.
+     * Returns `busy` without downloading when another install is already running.
      */
-    async checkAndNotifyUpdates(): Promise<void> {
+    async install(version: string, opts: { reason: string; interactive: boolean }): Promise<InstallResult | null> {
+        if (this.inFlightInstall) {
+            log.info(`Skipping ALCops v${version} install (${opts.reason}): an installation is already in progress.`);
+            if (opts.interactive) {
+                showTimedMessage('ALCops: an installation is already in progress.');
+            }
+            return { kind: 'busy', version };
+        }
+
+        this.inFlightInstall = this.runInstall(version, opts);
         try {
-            if (!vscode.workspace.getConfiguration('alcops').get<boolean>('automaticUpdates', true)) {
-                return;
-            }
-
-            if (!this.versionManager.shouldCheckForUpdates()) {
-                return;
-            }
-
-            await this.performUpdateCheck();
-        } catch (error) {
-            log.error('Error checking for ALCops updates:', error);
+            return await this.inFlightInstall;
+        } finally {
+            this.inFlightInstall = undefined;
         }
     }
 
-    /**
-     * Install a specific version. Owns all user-facing messaging for the install.
-     * Re-throws on failure so callers can decide whether to propagate.
-     */
-    async installUpdate(version: string): Promise<void> {
-        showTimedMessage(`ALCops: Installing v${version}...`);
+    private async runInstall(version: string, opts: { reason: string; interactive: boolean }): Promise<InstallResult | null> {
+        log.info(`Installing ALCops v${version} (${opts.reason})...`);
+        if (opts.interactive) {
+            showTimedMessage(`ALCops: Installing v${version}...`);
+        }
+
         try {
-            await downloadALCopsAnalyzers(version);
-            this._onDidInstallAnalyzers.fire(version);
-            showTimedMessage(`ALCops v${version} installed successfully.`);
+            const outcome = await downloadALCopsAnalyzers(version);
+            switch (outcome.kind) {
+                case 'installed':
+                    this._onDidInstallAnalyzers.fire(version);
+                    showTimedMessage(`ALCops v${version} installed successfully.`);
+                    await this.clearSkipIfInstalled(version);
+                    break;
+                case 'deferred':
+                    log.info(`ALCops v${version} installation deferred to the next startup.`);
+                    break;
+                case 'cancelled':
+                    showTimedMessage(`ALCops v${version} installation cancelled.`);
+                    break;
+            }
+            return outcome;
         } catch (error) {
+            log.error(`Failed to install ALCops v${version}:`, error);
             void vscode.window.showErrorMessage(`Failed to install ALCops v${version}: ${formatError(error)}`);
-            throw error;
+            return null;
         }
     }
 
     /**
-     * Manually check for updates (called by command)
+     * Forget the skipped version once it has been installed anyway. A failure here must not
+     * turn a successful install into a failed one, so it is only logged.
+     */
+    private async clearSkipIfInstalled(version: string): Promise<void> {
+        try {
+            if (this.versionManager.getSkippedVersion() === version) {
+                await this.versionManager.clearSkippedVersion();
+            }
+        } catch (error) {
+            log.warn(`Failed to clear the skipped ALCops version: ${formatError(error)}`);
+        }
+    }
+
+    /**
+     * Install the latest version from the configured channel (install command)
+     */
+    async installLatestVersion(): Promise<void> {
+        const latestVersion = await this.resolveVersionForCommand();
+        if (latestVersion) {
+            await this.install(latestVersion, { reason: 'install command', interactive: true });
+        }
+    }
+
+    /**
+     * Manually check for updates (check updates command). Ignores a skipped version.
      */
     async checkUpdatesManually(): Promise<void> {
         try {
-            if (!getALExtension()) {
-                void vscode.window.showInformationMessage('ALCops requires the AL Language extension (ms-dynamics-smb.al) to be installed.');
-                return;
-            }
-
-            const latestVersion = await queryLatestVersion(this.getVersionChannel());
+            const latestVersion = await this.resolveVersionForCommand();
             if (!latestVersion) {
-                void vscode.window.showErrorMessage('Could not determine latest ALCops version');
                 return;
             }
+            await this.versionManager.setLastCheckTime();
 
-            const currentVersion = this.versionManager.getInstalledALCopsVersionFromManifest() ?? 'unknown';
+            const currentVersion = this.versionManager.getInstalledALCopsVersionFromManifest();
             if (currentVersion === latestVersion) {
                 showTimedMessage(`ALCops is up to date (v${currentVersion})`);
                 return;
             }
 
-            const result = await vscode.window.showInformationMessage(
-                this.buildUpdateMessage(currentVersion, latestVersion),
-                'Install Now', 'Cancel'
-            );
-            if (result === 'Install Now') {
-                await this.installUpdate(latestVersion);
-            }
-
-            await this.versionManager.setLastCheckTime();
+            await this.promptForUpdate(latestVersion, { manual: true });
         } catch (error) {
             void vscode.window.showErrorMessage(`Failed to check for updates: ${formatError(error)}`);
         }
     }
 
     /**
-     * Get the configured version channel
-     * @private
-     */
-    private getVersionChannel(): 'stable' | 'beta' | 'alpha' {
-        return vscode.workspace.getConfiguration('alcops')
-            .get<string>('versionChannel', 'stable') as 'stable' | 'beta' | 'alpha';
-    }
-
-    private buildUpdateMessage(currentVersion: string, latestVersion: string): string {
-        return currentVersion === 'unknown'
-            ? `ALCops: Ready to install version ${latestVersion}`
-            : `ALCops update available: ${currentVersion} → ${latestVersion}`;
-    }
-
-    /**
-     * Handle reinstallation if needed (e.g., AL extension was updated, files are missing)
-     * @returns true if installation was attempted and succeeded, false otherwise
-     */
-    private async ensureValidInstallation(): Promise<boolean> {
-        const reinstallCheck = this.versionManager.needsReinstallation();
-        if (!reinstallCheck.needed) {
-            return false;
-        }
-
-        const version = reinstallCheck.suggestedVersion
-            ?? this.versionManager.getInstalledALCopsVersionFromManifest()
-            ?? null;
-
-        return this.installVersion(version, reinstallCheck.reason ?? 'installation invalid');
-    }
-
-    /**
-     * Install a specific version (or resolve the latest if null) as part of an automated flow.
-     * Owns console logging and user-facing messages for background installs.
-     * @returns true on success, false on failure
-     */
-    private async installVersion(version: string | null, reason: string): Promise<boolean> {
-        const targetVersion = version ?? await queryLatestVersion(this.getVersionChannel());
-        if (!targetVersion) {
-            log.error(`Could not determine version to install (${reason})`);
-            return false;
-        }
-
-        log.info(`Installing ALCops v${targetVersion} (${reason})...`);
-        try {
-            await downloadALCopsAnalyzers(targetVersion);
-            this._onDidInstallAnalyzers.fire(targetVersion);
-            showTimedMessage(`ALCops v${targetVersion} installed successfully.`);
-            return true;
-        } catch (error) {
-            log.error(`Failed to install ALCops v${targetVersion}:`, error);
-            void vscode.window.showErrorMessage(`Failed to install ALCops: ${formatError(error)}`);
-            return false;
-        }
-    }
-
-    /**
-     * Perform the update check and handle notifications
-     */
-    private async performUpdateCheck(): Promise<void> {
-        const latestVersion = await queryLatestVersion(this.getVersionChannel());
-        if (!latestVersion) {
-            log.info('Could not determine latest ALCops version');
-            return;
-        }
-
-        await this.versionManager.setLastCheckTime();
-
-        if (!this.versionManager.isNewVersionAvailable(latestVersion)) {
-            return;
-        }
-
-        const updateNotification = vscode.workspace.getConfiguration('alcops')
-            .get<string>('updateNotification', 'notify-only');
-
-        switch (updateNotification) {
-            case 'auto-install':
-                await this.installUpdate(latestVersion);
-                break;
-            case 'notify-only':
-                await this.notifyUserAboutUpdate(latestVersion);
-                break;
-        }
-    }
-
-    /**
-     * Notify the user about an available update with action buttons
-     */
-    private async notifyUserAboutUpdate(version: string): Promise<void> {
-        const currentVersion = this.versionManager.getInstalledALCopsVersionFromManifest() ?? 'unknown';
-        const result = await vscode.window.showInformationMessage(
-            this.buildUpdateMessage(currentVersion, version),
-            'Install Now', 'Remind Later', 'Never'
-        );
-        switch (result) {
-            case 'Install Now':
-                await this.installUpdate(version);
-                break;
-            case 'Remind Later':
-                await this.versionManager.setLastCheckTime();
-                break;
-        }
-    }
-
-    /**
-     * Handle pending update installation from previous deferred installations
-     * @returns true if pending update was found and installed successfully, false otherwise
-     */
-    private async handlePendingUpdate(): Promise<boolean> {
-        const analyzerPath = getAnalyzersPath();
-        if (!analyzerPath) {
-            return false;
-        }
-
-        const pendingVersion = getPendingUpdate(analyzerPath);
-        if (!pendingVersion) {
-            return false;
-        }
-
-        log.info(`Found pending ALCops installation for v${pendingVersion}. Attempting installation...`);
-        return this.installVersion(pendingVersion, 'pending deferred installation');
-    }
-
-    /**
-     * Perform all startup checks: pending installs, reinstallation, and auto-updates
+     * Perform all startup checks: pending installs, reinstallation, and auto-updates.
+     * Any install result (installed, deferred, cancelled or busy) ends the chain; only a failed install falls through.
      */
     async performStartupChecks(): Promise<void> {
         try {
-            if (!getALExtension()) {
-                log.info('AL extension is not installed. Skipping ALCops startup checks.');
+            if (!this.requireALExtension(false)) {
                 return;
             }
 
@@ -226,28 +141,151 @@ export class AutoUpdater {
                 return;
             }
 
-            await this.checkAndNotifyUpdates();
+            await this.performUpdateCheck();
         } catch (error) {
             log.error('Error during startup checks:', error);
         }
     }
 
     /**
-     * Install the latest version from the configured channel
-     * Called by the install command
+     * The single "is the AL extension present?" check.
+     * Interactive callers get an information message, background callers a log line.
      */
-    async installLatestVersion(): Promise<void> {
-        if (!getALExtension()) {
+    private requireALExtension(interactive: boolean): boolean {
+        if (getALExtension()) {
+            return true;
+        }
+        if (interactive) {
             void vscode.window.showInformationMessage('ALCops requires the AL Language extension (ms-dynamics-smb.al) to be installed.');
+        } else {
+            log.info('AL extension is not installed. Skipping ALCops startup checks.');
+        }
+        return false;
+    }
+
+    /**
+     * Resolve the latest version from the configured channel
+     */
+    private async resolveTargetVersion(): Promise<string | null> {
+        const channel = vscode.workspace.getConfiguration('alcops')
+            .get<string>('versionChannel', 'stable') as 'stable' | 'beta' | 'alpha';
+        return queryLatestVersion(channel);
+    }
+
+    /**
+     * Shared preamble of the commands: require the AL extension, then resolve the latest version.
+     */
+    private async resolveVersionForCommand(): Promise<string | null> {
+        if (!this.requireALExtension(true)) {
+            return null;
+        }
+        const latestVersion = await this.resolveTargetVersion();
+        if (!latestVersion) {
+            void vscode.window.showErrorMessage('Could not determine latest ALCops version');
+        }
+        return latestVersion;
+    }
+
+    /**
+     * Handle pending update installation from previous deferred installations
+     * @returns true if the install was handled (installed, deferred, cancelled or busy), so the
+     *          startup chain stops; false if there was nothing to do or the install failed
+     */
+    private async handlePendingUpdate(): Promise<boolean> {
+        const analyzerPath = getAnalyzersPath();
+        const pendingVersion = analyzerPath ? getPendingUpdate(analyzerPath) : null;
+        if (!pendingVersion) {
+            return false;
+        }
+
+        const outcome = await this.install(pendingVersion, { reason: 'pending deferred installation', interactive: false });
+        return outcome !== null;
+    }
+
+    /**
+     * Handle reinstallation if needed (e.g., AL extension was updated, files are missing)
+     * @returns true if the reinstall was handled (installed, deferred, cancelled or busy), so the
+     *          startup chain stops; false if there was nothing to do or the install failed
+     */
+    private async ensureValidInstallation(): Promise<boolean> {
+        const reinstallCheck = this.versionManager.needsReinstallation();
+        if (!reinstallCheck.needed) {
+            return false;
+        }
+
+        const reason = reinstallCheck.reason ?? 'installation invalid';
+        const version = reinstallCheck.suggestedVersion
+            ?? this.versionManager.getInstalledALCopsVersionFromManifest()
+            ?? await this.resolveTargetVersion();
+        if (!version) {
+            log.error(`Could not determine version to install (${reason})`);
+            return false;
+        }
+
+        const outcome = await this.install(version, { reason, interactive: false });
+        return outcome !== null;
+    }
+
+    /**
+     * Perform the automatic update check, honouring the update settings.
+     * A skipped version is never offered or auto-installed.
+     */
+    private async performUpdateCheck(): Promise<void> {
+        const config = vscode.workspace.getConfiguration('alcops');
+        if (!config.get<boolean>('automaticUpdates', true) || !this.versionManager.shouldCheckForUpdates()) {
             return;
         }
 
-        const latestVersion = await queryLatestVersion(this.getVersionChannel());
+        const latestVersion = await this.resolveTargetVersion();
         if (!latestVersion) {
-            void vscode.window.showErrorMessage('Could not determine latest ALCops version');
+            log.info('Could not determine latest ALCops version');
             return;
         }
-        await this.installUpdate(latestVersion);
+
+        await this.versionManager.setLastCheckTime();
+
+        if (!this.versionManager.isNewVersionAvailable(latestVersion)) {
+            return;
+        }
+
+        if (latestVersion === this.versionManager.getSkippedVersion()) {
+            log.debug(`ALCops v${latestVersion} was skipped by the user. Not offering it.`);
+            return;
+        }
+
+        switch (config.get<string>('updateNotification', 'notify-only')) {
+            case 'auto-install':
+                await this.install(latestVersion, { reason: 'automatic update', interactive: true });
+                break;
+            case 'notify-only':
+                await this.promptForUpdate(latestVersion, { manual: false });
+                break;
+        }
+    }
+
+    /**
+     * Offer an update with "Install Now" and "Skip This Version". Dismissing does nothing,
+     * so the next automatic check (one `checkUpdateInterval` later) asks again.
+     */
+    private async promptForUpdate(version: string, opts: { manual: boolean }): Promise<void> {
+        const currentVersion = this.versionManager.getInstalledALCopsVersionFromManifest();
+        const message = currentVersion
+            ? `ALCops update available: ${currentVersion} → ${version}`
+            : `ALCops: Ready to install version ${version}`;
+
+        const result = await vscode.window.showInformationMessage(message, INSTALL_NOW, SKIP_VERSION);
+        if (result && !this.versionManager.isNewVersionAvailable(version)) {
+            // The prompt can stay open for a long time; meanwhile the version may have been installed.
+            log.debug(`ALCops v${version} is already installed. Ignoring the update prompt choice.`);
+            return;
+        }
+        if (result === INSTALL_NOW) {
+            const reason = opts.manual ? 'manual update check' : 'update notification';
+            await this.install(version, { reason, interactive: true });
+        } else if (result === SKIP_VERSION) {
+            await this.versionManager.setSkippedVersion(version);
+            showTimedMessage(`ALCops v${version} will be skipped. Use "Check for Updates" to install it later.`);
+        }
     }
 
     dispose(): void {

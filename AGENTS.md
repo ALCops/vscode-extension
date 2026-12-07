@@ -24,16 +24,16 @@ Run in VS Code: press F5 to launch the Extension Development Host.
 
 ### Activation and Startup Flow
 
-`extension.ts` is the entry point. On `onStartupFinished`, it creates four core objects:
+`extension.ts` is the entry point. On `onStartupFinished`, it creates four core objects, registers the commands, and only then starts the AutoUpdater startup checks fire-and-forget (`void autoUpdater.performStartupChecks()`), so commands are available immediately. While an install is in flight, `AutoUpdater.install()` refuses a second one (for example from a command during startup); the `InstallationMutex` in `downloader.ts` remains a lower-level safeguard against concurrent downloads.
 
-1. **VersionManager** — reads `.alcops-manifest.json` from the AL extension's analyzers folder, tracks installed version, determines if reinstallation is needed (e.g., AL extension updated).
-2. **AutoUpdater** — orchestrates the startup sequence: pending deferred installs → reinstallation check → auto-update check. Queries NuGet for latest version, respects the configured version channel (stable/beta/alpha) and notification mode (auto-install/notify-only/manual). Fires `onDidInstallAnalyzers` event on success.
+1. **VersionManager** — reads `.alcops-manifest.json` from the AL extension's analyzers folder, tracks installed version, determines if reinstallation is needed (e.g., AL extension updated). Also stores the last update check time and the version the user skipped (`alcops.skippedVersion`) in `globalState`.
+2. **AutoUpdater** — orchestrates the startup sequence: pending deferred installs → reinstallation check → auto-update check. Queries NuGet for latest version, respects the configured version channel (stable/beta/alpha) and notification mode (auto-install/notify-only/manual). Every install (commands, update prompt, auto-install, pending, reinstall) goes through the single `install(version, { reason, interactive })` method, which switches on the `InstallOutcome` returned by `downloadALCopsAnalyzers` (`installed` / `deferred` / `cancelled`; errors are thrown, caught and reported by `install()`, which never rejects). Only `installed` fires the `onDidInstallAnalyzers` event and shows the success toast (and clears the skip if that version was skipped). `install()` returns an `InstallResult`: the `InstallOutcome`, `{ kind: 'busy' }` when it refuses because another install is in flight (no download; toast only when interactive), or `null` on error. In the startup chain any result (installed, deferred, cancelled or busy) stops the chain; only a failed install (`null`) falls through to the next step. An update prompt answered after its version got installed in the meantime is ignored. The update prompt offers `Install Now` / `Skip This Version`; the automatic check never offers or auto-installs the skipped version, the manual "Check for Updates" command ignores the skip.
 3. **StatusBarManager** — shows active analyzer count in the status bar, registers the `alcops.selectCodeAnalyzers` command (quick-pick UI). Subscribes to `onDidInstallAnalyzers` to refresh after installs.
 4. **CodeActionProgressTracker** (`code-action-progress.ts`) — hooks the AL extension's undocumented `vscode-languageclient` instance (`executeCommand`/`provideCodeActions` middleware, `handleApplyWorkspaceEdit`) to show a progress toast and summary for "fix all in project/workspace" code actions; degrades silently when the internals differ. Pure, unit-tested helpers live in `fix-all-progress.ts`.
 
 ### Download Pipeline (`downloader.ts`)
 
-All installs go through a single `InstallationMutex` to prevent concurrent downloads. The flow:
+`downloadALCopsAnalyzers` wraps the install in an `InstallationMutex` as a lower-level safeguard against concurrent downloads (`AutoUpdater` already refuses a second install while one is in flight). The flow:
 
 1. Download `.nupkg` from the NuGet v3 flat container (`api.nuget.org/v3-flatcontainer/...`) to a temp directory. Available versions are queried from the NuGet v3 registration API (`registration5-gz-semver2` hive).
 2. Extract with `fflate` (pure JS, zero transitive deps)
@@ -49,7 +49,7 @@ All installs go through a single `InstallationMutex` to prevent concurrent downl
 
 ### Locked File Handling
 
-On Windows, the AL Language extension locks analyzer DLLs while running. The extension detects EACCES/EPERM/EBUSY errors and offers three options: close window and relaunch, defer to next startup, or cancel. Deferred installs are persisted in the manifest and completed on next activation.
+On Windows, the AL Language extension locks analyzer DLLs while running. The extension detects EACCES/EPERM/EBUSY errors and offers three options: close window and relaunch, defer to next startup, or cancel. Deferred installs are persisted in the manifest and completed on next activation. Relaunch and defer return a `deferred` outcome, cancel returns a `cancelled` outcome (not an error).
 
 ## Conventions
 

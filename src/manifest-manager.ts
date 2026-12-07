@@ -111,7 +111,7 @@ export function markAsPendingUpdate(
 export function getPendingUpdate(targetPath: string): string | null {
     try {
         const manifest = readManifest(targetPath);
-        log.info(`getPendingUpdate: manifest exists=${!!manifest}, pendingUpdate=${manifest?.pendingUpdate}, version=${manifest?.pendingVersion}`);
+        log.debug(`getPendingUpdate: manifest exists=${!!manifest}, pendingUpdate=${manifest?.pendingUpdate}, version=${manifest?.pendingVersion}`);
         if (manifest?.pendingUpdate && manifest?.pendingVersion) {
             return manifest.pendingVersion;
         }

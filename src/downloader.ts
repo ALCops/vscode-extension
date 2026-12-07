@@ -237,7 +237,18 @@ export async function queryNuGetRegistration(packageId: string): Promise<Registr
     return parseRegistrationIndex(index);
 }
 
-export async function downloadALCopsAnalyzers(version: string): Promise<void> {
+/**
+ * Result of an install attempt. Errors are thrown, not returned.
+ * - `installed`: the analyzers were deployed.
+ * - `deferred`: files were locked and the install was scheduled for the next startup.
+ * - `cancelled`: files were locked and the user dismissed the prompt.
+ */
+export type InstallOutcome =
+    | { kind: 'installed'; version: string }
+    | { kind: 'deferred'; version: string }
+    | { kind: 'cancelled'; version: string };
+
+export async function downloadALCopsAnalyzers(version: string): Promise<InstallOutcome> {
     // Use mutex to ensure only one installation at a time - prevents race conditions
     return installationMutex.withLock(() => downloadALCopsAnalyzersInternal(version));
 }
@@ -245,7 +256,7 @@ export async function downloadALCopsAnalyzers(version: string): Promise<void> {
 /**
  * Internal implementation (wrapped by mutex)
  */
-async function downloadALCopsAnalyzersInternal(version: string): Promise<void> {
+async function downloadALCopsAnalyzersInternal(version: string): Promise<InstallOutcome> {
     const lowerPackageName = PACKAGE_NAME.toLowerCase();
     const lowerVersion = version.toLowerCase();
     const downloadUrl = `https://api.nuget.org/v3-flatcontainer/${lowerPackageName}/${lowerVersion}/${lowerPackageName}.${lowerVersion}.nupkg`;
@@ -287,7 +298,10 @@ async function downloadALCopsAnalyzersInternal(version: string): Promise<void> {
             throw new Error(`Source lib folder not found: ${sourceLibPath}`);
         }
 
-        if (await handleLockedFiles(targetPath, version) === 'deferred') { return; }
+        const lockResult = await handleLockedFiles(targetPath, version);
+        if (lockResult !== 'proceed') {
+            return { kind: lockResult, version };
+        }
 
         // Stage files with rollback capability
         const stagingResult = stageAndReplaceFiles(sourceLibPath, targetPath);
@@ -304,6 +318,7 @@ async function downloadALCopsAnalyzersInternal(version: string): Promise<void> {
         writeManifest(targetPath, manifest);
         clearPendingUpdate(targetPath);
         cleanupOldBackups(targetPath);
+        return { kind: 'installed', version };
     } finally {
         if (tempDir && fs.existsSync(tempDir)) {
             try {
@@ -315,7 +330,7 @@ async function downloadALCopsAnalyzersInternal(version: string): Promise<void> {
     }
 }
 
-async function handleLockedFiles(targetPath: string, version: string): Promise<'proceed' | 'deferred'> {
+async function handleLockedFiles(targetPath: string, version: string): Promise<'proceed' | 'deferred' | 'cancelled'> {
     const lockCheck = checkDirectoryForLockedFiles(targetPath);
     if (!lockCheck.isLocked) { return 'proceed'; }
 
@@ -323,7 +338,8 @@ async function handleLockedFiles(targetPath: string, version: string): Promise<'
     const userChoice = await promptUserForLockedFiles(targetPath, version);
 
     if (userChoice === 'cancel') {
-        throw new Error('Installation cancelled by user due to locked files');
+        log.info(`ALCops v${version} installation cancelled by user due to locked files`);
+        return 'cancelled';
     }
 
     if (userChoice === 'defer') {

@@ -11,7 +11,7 @@ import { showTimedMessage } from './utils.js';
 
 // This method is called when your extension is activated
 // Your extension is activated the very first time the command is executed
-export async function activate(context: vscode.ExtensionContext) {
+export function activate(context: vscode.ExtensionContext) {
 
     // Create the "ALCops" output channel before anything logs
     initLogger(context);
@@ -31,9 +31,6 @@ export async function activate(context: vscode.ExtensionContext) {
 
     // Show progress for long-running "fix all in project/workspace" code actions
     const codeActionProgressTracker = new CodeActionProgressTracker(context);
-
-    // Perform all startup checks (pending updates, reinstallation, auto-updates)
-    await autoUpdater.performStartupChecks();
 
     // Register the check updates command
     const checkUpdatesDisposable = vscode.commands.registerCommand('alcops.checkUpdates', async () => {
@@ -72,6 +69,12 @@ export async function activate(context: vscode.ExtensionContext) {
         installDisposable,
         copyVersionInfoDisposable
     );
+
+    // Run startup checks (pending updates, reinstallation, auto-updates) in the background,
+    // after the commands are registered so they are available immediately. While an install
+    // is running, AutoUpdater refuses a second one (e.g. from a command); the installation
+    // mutex in the downloader remains a lower-level safeguard.
+    void autoUpdater.performStartupChecks();
 }
 
 // This method is called when your extension is deactivated
