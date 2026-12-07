@@ -1,8 +1,10 @@
 # ALCops VS Code Extension
 
-VS Code extension that manages ALCops code analyzers for the AL programming language (Microsoft Dynamics 365 Business Central). It downloads analyzer DLLs from NuGet, deploys them into the AL Language extension's `bin/Analyzers` folder, and provides a quick-pick UI for enabling/disabling analyzers.
+VS Code extension that manages ALCops code analyzers for the AL programming language (Microsoft Dynamics 365 Business Central). It downloads analyzer DLLs from NuGet, deploys them into the AL Language extension's analyzers folder (the flat `bin/` folder on AL 18+, `bin/Analyzers` on older versions; see `analyzers-layout.ts`), and provides a quick-pick UI for enabling/disabling analyzers.
 
-## Build and Lint
+This file is the single source of truth for AI coding agents (Claude Code, GitHub Copilot, Codex, Cursor, ...). `CLAUDE.md` only imports it. Keep it up to date when architecture or conventions change.
+
+## Build and Test
 
 ```bash
 npm ci                  # Install dependencies (Node.js v22+)
@@ -10,7 +12,9 @@ npm run bundle          # Bundle with esbuild (dev, with sourcemaps)
 npm run watch:bundle    # Bundle in watch mode
 npm run typecheck       # Type check without emitting
 npm run lint            # ESLint
+npm run unit-test       # Unit tests (vitest)
 npm run compile         # TypeScript compile (for tests)
+npm run clean           # Remove out/ and dist/
 npx vsce package        # Package VSIX
 ```
 
@@ -22,7 +26,7 @@ Run in VS Code: press F5 to launch the Extension Development Host.
 
 `extension.ts` is the entry point. On `onStartupFinished`, it creates four core objects:
 
-1. **VersionManager** — reads `.alcops-manifest.json` from the AL extension's Analyzers folder, tracks installed version, determines if reinstallation is needed (e.g., AL extension updated).
+1. **VersionManager** — reads `.alcops-manifest.json` from the AL extension's analyzers folder, tracks installed version, determines if reinstallation is needed (e.g., AL extension updated).
 2. **AutoUpdater** — orchestrates the startup sequence: pending deferred installs → reinstallation check → auto-update check. Queries NuGet for latest version, respects the configured version channel (stable/beta/alpha) and notification mode (auto-install/notify-only/manual). Fires `onDidInstallAnalyzers` event on success.
 3. **StatusBarManager** — shows active analyzer count in the status bar, registers the `alcops.selectCodeAnalyzers` command (quick-pick UI). Subscribes to `onDidInstallAnalyzers` to refresh after installs.
 4. **CodeActionProgressTracker** (`code-action-progress.ts`) — hooks the AL extension's undocumented `vscode-languageclient` instance (`executeCommand`/`provideCodeActions` middleware, `handleApplyWorkspaceEdit`) to show a progress toast and summary for "fix all in project/workspace" code actions; degrades silently when the internals differ. Pure, unit-tested helpers live in `fix-all-progress.ts`.
@@ -31,7 +35,7 @@ Run in VS Code: press F5 to launch the Extension Development Host.
 
 All installs go through a single `InstallationMutex` to prevent concurrent downloads. The flow:
 
-1. Download `.nupkg` from NuGet v2 API to a temp directory
+1. Download `.nupkg` from the NuGet v3 flat container (`api.nuget.org/v3-flatcontainer/...`) to a temp directory. Available versions are queried from the NuGet v3 registration API (`registration5-gz-semver2` hive).
 2. Extract with `fflate` (pure JS, zero transitive deps)
 3. Read `Microsoft.Dynamics.Nav.CodeAnalysis.dll` to determine the target .NET framework (e.g., net8.0, netstandard2.1) using `Buffer.indexOf()` to scan for the `TargetFrameworkAttribute` metadata string in the binary (no PE parsing, no .NET runtime required)
 4. Match the correct `lib/` subfolder from the NuGet package, with fallback logic: net* targets fall back through lower minor versions then netstandard2.1; netstandard targets accept a higher minor version of the same major (e.g., netstandard2.1 satisfies netstandard2.0)
@@ -41,7 +45,7 @@ All installs go through a single `InstallationMutex` to prevent concurrent downl
 
 ### Manifest (`manifest-manager.ts`)
 
-`.alcops-manifest.json` in the Analyzers folder is the source of truth for installation state. It tracks: ALCops version, AL extension version at install time, target framework, file list, and optional pending update flags.
+`.alcops-manifest.json` in the analyzers folder is the source of truth for installation state. It tracks: ALCops version, AL extension version at install time, target framework, file list, and optional pending update flags.
 
 ### Locked File Handling
 
@@ -58,10 +62,44 @@ On Windows, the AL Language extension locks analyzer DLLs while running. The ext
 - **Versioning**: GitVersion with GitHubFlow calculates SemVer from git history. Never manually edit `version` in `package.json`. Branch from `main`, release via `release/*` branches and `v*` tags.
 - **VS Code engine floor**: `engines.vscode` follows the minimum required by the AL Language extension (`ms-dynamics-smb.al`), currently `^1.100.0`. `@types/vscode` is pinned exactly to that version and excluded from Dependabot. Never bump `@types/vscode` on its own; raise both together, and only when the AL extension raises its floor or ALCops needs a newer API. `vsce package` fails if `@types/vscode` exceeds `engines.vscode`.
 - **CI checks before PR**: run `npm run lint && npm run typecheck && npm run unit-test`.
-- **Changelog**: every PR must update `CHANGELOG.md` under `## [Unreleased]` following [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) format. See `.github/instructions/changelog.instructions.md` for details.
+- **Changelog**: every PR must update `CHANGELOG.md` under `## [Unreleased]` following [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) format. See [Changelog Rules](#changelog-rules) below for details.
 
 ## Testing
 
 - **Unit tests**: run `npm run unit-test` (vitest). Test files live in `tests/**/*.test.ts`. Uses `globals: true` so `describe`/`it`/`expect` are available without imports.
 - **Fixture DLLs**: minimal stub assemblies in `tests/fixtures/` for testing framework detection. One per target framework (e.g., `compiler-net80/`, `compiler-netstandard21/`).
 - **Convention**: always include unit tests for new or refactored functionality. Pure Node.js modules (no VS Code API) should be tested with vitest. Integration tests requiring the VS Code host can use `@vscode/test-cli`.
+
+## Changelog Rules
+
+Every pull request that introduces user-facing changes, bug fixes, refactors, or dependency updates **must** include a corresponding entry in `CHANGELOG.md`.
+
+1. Add entries under the `## [Unreleased]` section at the top.
+2. Follow the [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) format with these subsection headers:
+   - **Added** for new features
+   - **Changed** for changes in existing functionality or refactors
+   - **Fixed** for bug fixes
+   - **Removed** for removed features
+   - **Performance** for performance improvements
+   - **Deprecated** for soon-to-be removed features
+3. Write entries as concise, user-oriented bullet points. Reference issue/PR numbers where applicable (e.g., `([#18](https://github.com/ALCops/vscode-extension/issues/18))`).
+4. Group dependency bumps (npm, GitHub Actions) into a single "Update npm dev dependencies" or "Update GitHub Actions dependencies" line under **Changed**, unless a specific bump is noteworthy.
+5. Do not create a new version heading. Version headings are added during the release process.
+6. If the `## [Unreleased]` section does not exist, create it immediately after the top-level heading and format description.
+
+## NuGet User-Agent (do not change)
+
+**Do not change `getUserAgent()` in `src/downloader.ts`.** It sends `NuGet VS VSIX/{version} (Node.js {v}; {os} {release})` on purpose, for both the NuGet registration queries and the package downloads.
+
+NuGet.org only shows clients in its [per-package download statistics](https://www.nuget.org/stats/packages/ALCops.Analyzers?groupby=ClientName&groupby=ClientVersion) when the User-Agent matches a pattern in NuGetGallery's `knownclients.yaml`; any custom `Product/Version` string is classified as "Other" and hidden. Mimicking the known `NuGet VS VSIX` client makes the extension's downloads visible, and the ALCops version number tells them apart from the real client.
+
+Before changing anything related to the User-Agent or NuGet requests in `src/downloader.ts`, read [docs/nuget-useragent.md](docs/nuget-useragent.md). It is the full research note: how NuGet.org parses User-Agents, what was tested, the alternative of a NuGetGallery PR, and the plan for the Azure DevOps extension.
+
+## PR Checklist
+
+- [ ] `npm run lint && npm run typecheck && npm run unit-test` pass.
+- [ ] `CHANGELOG.md` has an entry under `## [Unreleased]` (see [Changelog Rules](#changelog-rules)).
+- [ ] New or refactored functionality has unit tests.
+- [ ] `AGENTS.md` is updated if architecture or conventions changed.
+- [ ] All local imports end with `.js`.
+- [ ] `version` in `package.json` was not edited by hand.

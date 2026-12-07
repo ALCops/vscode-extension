@@ -45,17 +45,20 @@ npm ci
 │   ├── auto-updater.ts           # Update lifecycle: check, notify, install
 │   ├── version-manager.ts        # Tracks installed version, check intervals, reinstall logic
 │   ├── downloader.ts             # Downloads and extracts NuGet packages from nuget.org
-│   ├── manifest-manager.ts       # Reads/writes .alcops-manifest.json in the Analyzers folder
+│   ├── manifest-manager.ts       # Reads/writes .alcops-manifest.json in the analyzers folder
 │   ├── code-analyzers-manager.ts # Discovers analyzers from manifest, manages quick-pick list
 │   ├── status-bar-manager.ts     # Status bar item showing active analyzer count
-│   ├── dotnet-parser.ts          # Reads .NET assembly metadata via pe-struct to detect TFM
+│   ├── dotnet-parser.ts          # Scans the compiler DLL for TargetFrameworkAttribute to detect TFM
 │   ├── file-lock-handler.ts      # Detects locked DLLs (Windows EACCES/EPERM/EBUSY)
 │   ├── file-staging.ts           # Atomic file replacement with backup and rollback
 │   ├── al-extension-handler.ts   # Locates the AL extension and prompts for locked files
+│   ├── analyzers-layout.ts       # Resolves the analyzers folder (flat bin/ on AL 18+, bin/Analyzers before)
 │   ├── code-action-progress.ts   # Hooks the AL language client to show fix-all progress
 │   ├── fix-all-progress.ts       # Pure helpers for fix-all progress (scope, edit counts, messages)
 │   ├── vscode-launcher.ts        # Spawns a new VS Code window (cross-platform)
-│   └── utils.ts                  # Shared helpers (formatError)
+│   ├── logger.ts                 # "ALCops" log output channel and logging facade
+│   ├── version-info.ts           # Gathers version info for the status bar tooltip, clipboard and log banners
+│   └── utils.ts                  # Shared helpers (formatError, showTimedMessage)
 ├── dist/                         # esbuild output (gitignored)
 ├── esbuild.mjs                   # Bundle configuration
 ├── eslint.config.mjs             # ESLint flat config
@@ -111,6 +114,7 @@ flowchart TD
     C --> D[Create VersionManager]
     C --> E[Create AutoUpdater]
     C --> F[Create StatusBarManager]
+    C --> CP[Create CodeActionProgressTracker]
     E --> G[performStartupChecks]
     G --> H{Pending update?}
     H -- Yes --> I[Install pending version]
@@ -123,7 +127,7 @@ flowchart TD
 
 ### Download and Installation
 
-The `downloader.ts` module handles downloading `.nupkg` packages from NuGet, extracting them, and deploying analyzer DLLs into the AL extension's `bin/Analyzers` folder.
+The `downloader.ts` module handles downloading `.nupkg` packages from NuGet, extracting them, and deploying analyzer DLLs into the AL extension's analyzers folder: the flat `bin/` folder on AL 18 and later, `bin/Analyzers` on older versions (see `analyzers-layout.ts`).
 
 ```mermaid
 sequenceDiagram
@@ -136,11 +140,11 @@ sequenceDiagram
 
     AU->>DL: downloadALCopsAnalyzers(version)
     Note over DL: Acquires InstallationMutex
-    DL->>NU: GET /v2/package/ALCops.Analyzers/{version}
+    DL->>NU: GET /v3-flatcontainer/alcops.analyzers/{version}/alcops.analyzers.{version}.nupkg
     NU-->>DL: .nupkg (zip)
     DL->>FS: Write to temp dir
     DL->>DL: extractZip (fflate)
-    DL->>DL: getTargetFramework via pe-struct
+    DL->>DL: getTargetFramework (Buffer.indexOf scan)
     DL->>DL: findMatchingLibFolder (net8.0, netstandard2.1, ...)
     DL->>DL: handleLockedFiles
     alt Files locked
@@ -157,9 +161,9 @@ sequenceDiagram
 ### Key Design Decisions
 
 - **InstallationMutex:** All downloads go through a single mutex in `downloader.ts`. This prevents race conditions when multiple triggers (startup check, manual command, background timer) try to install simultaneously.
-- **File staging with rollback:** `file-staging.ts` backs up existing DLLs before overwriting. On partial failure, it rolls back to the previous state. This avoids leaving the Analyzers folder in a broken state.
+- **File staging with rollback:** `file-staging.ts` backs up existing DLLs before overwriting. On partial failure, it rolls back to the previous state. This avoids leaving the analyzers folder in a broken state.
 - **Locked file handling:** On Windows, the AL Language extension locks analyzer DLLs while active. The extension detects this and offers to defer the update to the next startup, or close and relaunch VS Code.
-- **Target framework detection:** Rather than hardcoding which .NET TFM to use, `dotnet-parser.ts` reads the PE metadata of `Microsoft.Dynamics.Nav.CodeAnalysis.dll` to determine the correct `lib/` subfolder from the NuGet package.
+- **Target framework detection:** Rather than hardcoding which .NET TFM to use, `dotnet-parser.ts` scans `Microsoft.Dynamics.Nav.CodeAnalysis.dll` for the `TargetFrameworkAttribute` metadata string with `Buffer.indexOf()` (no PE parsing, no .NET runtime) to determine the correct `lib/` subfolder from the NuGet package.
 - **Zero-dependency zip extraction:** Uses `fflate` (pure JS, zero transitive dependencies) instead of `unzipper` to avoid bundling issues with optional AWS SDK requires.
 
 ## Build and Run
