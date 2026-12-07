@@ -36,7 +36,7 @@ function getCliName(): string {
  */
 export function launchNewVSCodeWindow(): void {
     if (vscode.env.remoteName) {
-        vscode.window.showWarningMessage(
+        void vscode.window.showWarningMessage(
             'Cannot open a new VS Code window from a remote session. Please restart VS Code manually.'
         );
         return;

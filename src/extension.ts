@@ -13,65 +13,65 @@ import { showTimedMessage } from './utils.js';
 // Your extension is activated the very first time the command is executed
 export async function activate(context: vscode.ExtensionContext) {
 
-	// Create the "ALCops" output channel before anything logs
-	initLogger(context);
-	log.info(`ALCops is now active. ${formatVersionBanner(gatherVersionInfo())}`);
+    // Create the "ALCops" output channel before anything logs
+    initLogger(context);
+    log.info(`ALCops is now active. ${formatVersionBanner(gatherVersionInfo())}`);
 
-	// Initialize version manager and auto updater first; StatusBarManager subscribes to its event
-	const versionManager = new VersionManager(context);
-	const autoUpdater = new AutoUpdater(versionManager);
+    // Initialize version manager and auto updater first; StatusBarManager subscribes to its event
+    const versionManager = new VersionManager(context);
+    const autoUpdater = new AutoUpdater(versionManager);
 
-	// Log the resulting versions after every successful installation
-	const installLogDisposable = autoUpdater.onDidInstallAnalyzers((version) => {
-		log.info(`Installed ALCops.Analyzers v${version}. ${formatVersionBanner(gatherVersionInfo())}`);
-	});
+    // Log the resulting versions after every successful installation
+    const installLogDisposable = autoUpdater.onDidInstallAnalyzers((version) => {
+        log.info(`Installed ALCops.Analyzers v${version}. ${formatVersionBanner(gatherVersionInfo())}`);
+    });
 
-	// Initialize status bar manager and wire up the installation event
-	const statusBarManager = new StatusBarManager(context, autoUpdater.onDidInstallAnalyzers);
+    // Initialize status bar manager and wire up the installation event
+    const statusBarManager = new StatusBarManager(context, autoUpdater.onDidInstallAnalyzers);
 
-	// Show progress for long-running "fix all in project/workspace" code actions
-	const codeActionProgressTracker = new CodeActionProgressTracker(context);
+    // Show progress for long-running "fix all in project/workspace" code actions
+    const codeActionProgressTracker = new CodeActionProgressTracker(context);
 
-	// Perform all startup checks (pending updates, reinstallation, auto-updates)
-	await autoUpdater.performStartupChecks();
+    // Perform all startup checks (pending updates, reinstallation, auto-updates)
+    await autoUpdater.performStartupChecks();
 
-	// Register the check updates command
-	const checkUpdatesDisposable = vscode.commands.registerCommand('alcops.checkUpdates', async () => {
-		try {
-			await autoUpdater.checkUpdatesManually();
-		} catch (error) {
-			log.error('Check updates command failed:', error);
-		}
-	});
+    // Register the check updates command
+    const checkUpdatesDisposable = vscode.commands.registerCommand('alcops.checkUpdates', async () => {
+        try {
+            await autoUpdater.checkUpdatesManually();
+        } catch (error) {
+            log.error('Check updates command failed:', error);
+        }
+    });
 
-	// Register the install command
-	const installDisposable = vscode.commands.registerCommand('alcops.install', async () => {
-		try {
-			await autoUpdater.installLatestVersion();
-		} catch (error) {
-			log.error('Install update command failed:', error);
-		}
-	});
+    // Register the install command
+    const installDisposable = vscode.commands.registerCommand('alcops.install', async () => {
+        try {
+            await autoUpdater.installLatestVersion();
+        } catch (error) {
+            log.error('Install update command failed:', error);
+        }
+    });
 
-	// Register the copy version information command
-	const copyVersionInfoDisposable = vscode.commands.registerCommand('alcops.copyVersionInfo', async () => {
-		try {
-			await vscode.env.clipboard.writeText(formatClipboardText(gatherVersionInfo()));
-			showTimedMessage('ALCops version information copied to clipboard.');
-		} catch (error) {
-			log.error('Copy version information command failed:', error);
-		}
-	});
+    // Register the copy version information command
+    const copyVersionInfoDisposable = vscode.commands.registerCommand('alcops.copyVersionInfo', async () => {
+        try {
+            await vscode.env.clipboard.writeText(formatClipboardText(gatherVersionInfo()));
+            showTimedMessage('ALCops version information copied to clipboard.');
+        } catch (error) {
+            log.error('Copy version information command failed:', error);
+        }
+    });
 
-	context.subscriptions.push(
-		statusBarManager,
-		codeActionProgressTracker,
-		autoUpdater,
-		installLogDisposable,
-		checkUpdatesDisposable,
-		installDisposable,
-		copyVersionInfoDisposable
-	);
+    context.subscriptions.push(
+        statusBarManager,
+        codeActionProgressTracker,
+        autoUpdater,
+        installLogDisposable,
+        checkUpdatesDisposable,
+        installDisposable,
+        copyVersionInfoDisposable
+    );
 }
 
 // This method is called when your extension is deactivated

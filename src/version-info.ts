@@ -1,7 +1,7 @@
 import * as os from 'os';
 import * as vscode from 'vscode';
 import { readManifest } from './manifest-manager.js';
-import { getALExtension, getAnalyzersPath } from './al-extension-handler.js';
+import { getALExtension, getAnalyzersPath, type ExtensionPackageJson } from './al-extension-handler.js';
 
 const EXTENSION_ID = 'arthurvdv.alcops';
 const NOT_INSTALLED = 'not installed';
@@ -43,9 +43,9 @@ export interface EnvironmentInfo {
  * Collect the current version information (one manifest read).
  */
 export function gatherVersionInfo(): VersionInfo {
-    const extensionVersion = vscode.extensions.getExtension(EXTENSION_ID)?.packageJSON?.version ?? 'unknown';
+    const extensionVersion = (vscode.extensions.getExtension(EXTENSION_ID)?.packageJSON as ExtensionPackageJson | undefined)?.version ?? 'unknown';
     const channel = vscode.workspace.getConfiguration('alcops').get<string>('versionChannel', 'stable');
-    const alExtensionVersion = getALExtension()?.packageJSON?.version ?? null;
+    const alExtensionVersion = (getALExtension()?.packageJSON as ExtensionPackageJson | undefined)?.version ?? null;
     const analyzersPath = getAnalyzersPath();
     const manifest = analyzersPath ? readManifest(analyzersPath) : null;
 

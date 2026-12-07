@@ -16,7 +16,7 @@ export function formatError(error: unknown): string {
  * @param timeoutMs  How long (ms) before the notification is dismissed. Defaults to 5000.
  */
 export function showTimedMessage(message: string, timeoutMs = 5000): void {
-    vscode.window.withProgress(
+    void vscode.window.withProgress(
         { location: vscode.ProgressLocation.Notification, title: message },
         () => new Promise<void>(resolve => setTimeout(resolve, timeoutMs))
     );

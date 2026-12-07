@@ -43,7 +43,7 @@ export class AutoUpdater {
             this._onDidInstallAnalyzers.fire(version);
             showTimedMessage(`ALCops v${version} installed successfully.`);
         } catch (error) {
-            vscode.window.showErrorMessage(`Failed to install ALCops v${version}: ${formatError(error)}`);
+            void vscode.window.showErrorMessage(`Failed to install ALCops v${version}: ${formatError(error)}`);
             throw error;
         }
     }
@@ -54,13 +54,13 @@ export class AutoUpdater {
     async checkUpdatesManually(): Promise<void> {
         try {
             if (!getALExtension()) {
-                vscode.window.showInformationMessage('ALCops requires the AL Language extension (ms-dynamics-smb.al) to be installed.');
+                void vscode.window.showInformationMessage('ALCops requires the AL Language extension (ms-dynamics-smb.al) to be installed.');
                 return;
             }
 
             const latestVersion = await queryLatestVersion(this.getVersionChannel());
             if (!latestVersion) {
-                vscode.window.showErrorMessage('Could not determine latest ALCops version');
+                void vscode.window.showErrorMessage('Could not determine latest ALCops version');
                 return;
             }
 
@@ -80,7 +80,7 @@ export class AutoUpdater {
 
             await this.versionManager.setLastCheckTime();
         } catch (error) {
-            vscode.window.showErrorMessage(`Failed to check for updates: ${formatError(error)}`);
+            void vscode.window.showErrorMessage(`Failed to check for updates: ${formatError(error)}`);
         }
     }
 
@@ -136,7 +136,7 @@ export class AutoUpdater {
             return true;
         } catch (error) {
             log.error(`Failed to install ALCops v${targetVersion}:`, error);
-            vscode.window.showErrorMessage(`Failed to install ALCops: ${formatError(error)}`);
+            void vscode.window.showErrorMessage(`Failed to install ALCops: ${formatError(error)}`);
             return false;
         }
     }
@@ -238,13 +238,13 @@ export class AutoUpdater {
      */
     async installLatestVersion(): Promise<void> {
         if (!getALExtension()) {
-            vscode.window.showInformationMessage('ALCops requires the AL Language extension (ms-dynamics-smb.al) to be installed.');
+            void vscode.window.showInformationMessage('ALCops requires the AL Language extension (ms-dynamics-smb.al) to be installed.');
             return;
         }
 
         const latestVersion = await queryLatestVersion(this.getVersionChannel());
         if (!latestVersion) {
-            vscode.window.showErrorMessage('Could not determine latest ALCops version');
+            void vscode.window.showErrorMessage('Could not determine latest ALCops version');
             return;
         }
         await this.installUpdate(latestVersion);

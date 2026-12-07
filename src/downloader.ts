@@ -11,7 +11,7 @@ import { getTargetFrameworkFromAssembly } from './dotnet-parser.js';
 import { readManifest, writeManifest, createManifest, markAsPendingUpdate, clearPendingUpdate } from './manifest-manager.js';
 import { checkDirectoryForLockedFiles } from './file-lock-handler.js';
 import { stageAndReplaceFiles, cleanupOldBackups } from './file-staging.js';
-import { getALExtension, promptUserForLockedFiles } from './al-extension-handler.js';
+import { getALExtension, promptUserForLockedFiles, type ExtensionPackageJson } from './al-extension-handler.js';
 import { resolveAnalyzersDir, getAnalyzersDirCandidates, CODE_ANALYSIS_DLL } from './analyzers-layout.js';
 import { launchNewVSCodeWindow } from './vscode-launcher.js';
 import { formatError, showTimedMessage } from './utils.js';
@@ -21,6 +21,8 @@ const PACKAGE_NAME = 'ALCops.Analyzers';
 
 function getUserAgent(): string {
     const extension = vscode.extensions.getExtension('arthurvdv.alcops');
+    // packageJSON is typed `any` by VS Code. The User-Agent logic is deliberately left untouched (see AGENTS.md).
+    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access
     const version = extension?.packageJSON?.version ?? '0.0.0';
     return `NuGet VS VSIX/${version} (Node.js ${process.version}; ${os.type()} ${os.release()})`;
 }
@@ -298,7 +300,7 @@ async function downloadALCopsAnalyzersInternal(version: string): Promise<void> {
         }
 
         // Update metadata
-        const manifest = createManifest(version, alExtension.packageJSON.version, targetFramework, sourceLibPath);
+        const manifest = createManifest(version, (alExtension.packageJSON as ExtensionPackageJson).version, targetFramework, sourceLibPath);
         writeManifest(targetPath, manifest);
         clearPendingUpdate(targetPath);
         cleanupOldBackups(targetPath);
@@ -307,7 +309,7 @@ async function downloadALCopsAnalyzersInternal(version: string): Promise<void> {
             try {
                 fs.rmSync(tempDir, { recursive: true, force: true });
             } catch (err) {
-                log.warn(`Failed to clean up temp directory: ${err}`);
+                log.warn(`Failed to clean up temp directory: ${String(err)}`);
             }
         }
     }
@@ -364,23 +366,21 @@ function downloadFile(url: string, filePath: string): Promise<void> {
  * Extract a zip file to a directory
  */
 function extractZip(zipPath: string, extractPath: string): Promise<void> {
-    return new Promise((resolve, reject) => {
-        try {
-            const data = fs.readFileSync(zipPath);
-            const entries = unzipSync(new Uint8Array(data));
-            for (const [entryPath, content] of Object.entries(entries)) {
-                const destPath = path.join(extractPath, entryPath);
-                if (entryPath.endsWith('/')) {
-                    fs.mkdirSync(destPath, { recursive: true });
-                } else {
-                    fs.mkdirSync(path.dirname(destPath), { recursive: true });
-                    fs.writeFileSync(destPath, content);
-                }
+    // The Promise constructor rejects with whatever the executor throws,
+    // so errors from fs and fflate propagate unchanged.
+    return new Promise((resolve) => {
+        const data = fs.readFileSync(zipPath);
+        const entries = unzipSync(new Uint8Array(data));
+        for (const [entryPath, content] of Object.entries(entries)) {
+            const destPath = path.join(extractPath, entryPath);
+            if (entryPath.endsWith('/')) {
+                fs.mkdirSync(destPath, { recursive: true });
+            } else {
+                fs.mkdirSync(path.dirname(destPath), { recursive: true });
+                fs.writeFileSync(destPath, content);
             }
-            resolve();
-        } catch (error) {
-            reject(error);
         }
+        resolve();
     });
 }
 

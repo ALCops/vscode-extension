@@ -4,6 +4,11 @@ All notable changes to the ALCops extension will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- Type-aware ESLint rules (no floating promises, no `any`), `.editorconfig` and `.gitattributes` for consistent formatting ([#95](https://github.com/ALCops/vscode-extension/issues/95))
+
 ## [1.5.0] - 2026-12-06
 
 ### Added
