@@ -315,6 +315,13 @@ export class AutoUpdater {
             return;
         }
 
+        // Already deferred to the next startup (e.g. locked files): do not download, prompt or toast again
+        const analyzerPath = getAnalyzersPath();
+        if (analyzerPath && getPendingUpdate(analyzerPath) === latestVersion) {
+            log.debug(`ALCops v${latestVersion} is already pending for the next startup. Not offering it again.`);
+            return;
+        }
+
         // Read again: the mode may have changed while the latest version was queried
         switch (getUpdateSettings().mode) {
             case 'auto':

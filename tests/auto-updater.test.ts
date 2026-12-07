@@ -569,9 +569,46 @@ describe('AutoUpdater', () => {
 
             await vi.advanceTimersByTimeAsync(DUE);
 
-            expect(mocks.getPendingUpdate).not.toHaveBeenCalled();
+            // Neither the pending 1.5.0 nor the reinstall runs; only the update check (a prompt for 2.0.0)
             expect(mocks.downloadALCopsAnalyzers).not.toHaveBeenCalled();
             expect(mocks.queryLatestVersion).toHaveBeenCalledTimes(1);
+            expect(mocks.showInformationMessage).toHaveBeenCalledTimes(1);
+        });
+
+        it('does not download, prompt or toast again when that version is already pending', async () => {
+            mocks.config['updates.mode'] = 'auto';
+            mocks.getPendingUpdate.mockReturnValue('2.0.0');
+            await versionManager.setLastCheckTime();
+            updater.startPeriodicChecks();
+
+            await vi.advanceTimersByTimeAsync(DUE);
+
+            expect(mocks.queryLatestVersion).toHaveBeenCalledTimes(1);
+            expect(mocks.downloadALCopsAnalyzers).not.toHaveBeenCalled();
+            expect(mocks.showInformationMessage).not.toHaveBeenCalled();
+            expect(mocks.showTimedMessage).not.toHaveBeenCalled();
+        });
+
+        it('still offers the latest version when a different version is pending', async () => {
+            mocks.getPendingUpdate.mockReturnValue('1.5.0');
+            await versionManager.setLastCheckTime();
+            updater.startPeriodicChecks();
+
+            await vi.advanceTimersByTimeAsync(DUE);
+
+            expect(mocks.showInformationMessage).toHaveBeenCalledWith(
+                'ALCops update available: 1.0.0 → 2.0.0', 'Install Now', 'Skip This Version');
+        });
+
+        it('a different pending version does not block a periodic auto-install', async () => {
+            mocks.config['updates.mode'] = 'auto';
+            mocks.getPendingUpdate.mockReturnValue('1.5.0');
+            await versionManager.setLastCheckTime();
+            updater.startPeriodicChecks();
+
+            await vi.advanceTimersByTimeAsync(DUE);
+
+            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['2.0.0', { lockedFiles: 'defer' }]]);
         });
 
         it('does not open a second prompt while one is still open', async () => {

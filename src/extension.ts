@@ -71,19 +71,21 @@ export function activate(context: vscode.ExtensionContext) {
         copyVersionInfoDisposable
     );
 
-    // In the background, after the commands are registered so they are available immediately:
-    // migrate the legacy update settings (user scope only), then start the periodic update check
-    // and run the startup checks (pending updates, reinstallation, auto-updates). The periodic
-    // check starts independently of the startup checks, which can wait on an open prompt for a
-    // long time; its first tick is at least an hour away and is skipped while a prompt is open or
-    // an install is running. While an install is running, AutoUpdater refuses a second one
-    // (e.g. from a command); the installation mutex in the downloader remains a lower-level safeguard.
-    void migrateLegacySettings()
-        .then(() => {
-            autoUpdater.startPeriodicChecks();
-            return autoUpdater.performStartupChecks();
-        })
-        .catch((error: unknown) => log.error('Error during the startup sequence:', error));
+    // In the background, after the commands are registered so they are available immediately,
+    // three independent steps:
+    // - Migrate the legacy update settings (user scope only). Never rejects. Nothing waits for it:
+    //   getUpdateSettings() falls back to the legacy values, so a slow settings write does not
+    //   delay the pending install or reinstall.
+    // - Start the periodic update check. It does not wait for the startup checks, which can wait
+    //   on an open prompt for a long time; its first tick is at least an hour away and is skipped
+    //   while a prompt is open or an install is running.
+    // - Run the startup checks (pending updates, reinstallation, auto-updates).
+    // While an install is running, AutoUpdater refuses a second one (e.g. from a command);
+    // the installation mutex in the downloader remains a lower-level safeguard.
+    void migrateLegacySettings();
+    autoUpdater.startPeriodicChecks();
+    void autoUpdater.performStartupChecks()
+        .catch((error: unknown) => log.error('Error during the startup checks:', error));
 }
 
 // This method is called when your extension is deactivated
