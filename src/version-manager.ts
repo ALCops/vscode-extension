@@ -2,6 +2,7 @@ import * as vscode from 'vscode';
 import { readManifest, type ALCopsManifest } from './manifest-manager.js';
 import { getALExtension, getAnalyzersPath, type ExtensionPackageJson } from './al-extension-handler.js';
 import { log } from './logger.js';
+import { getUpdateSettings } from './settings.js';
 
 const LAST_UPDATE_CHECK_KEY = 'alcops.lastUpdateCheck';
 const SKIPPED_VERSION_KEY = 'alcops.skippedVersion';
@@ -46,11 +47,10 @@ export class VersionManager {
     }
 
     /**
-     * Check if we should perform an update check based on the configured interval
+     * Check if we should perform an update check based on `alcops.updates.checkInterval`
      */
     shouldCheckForUpdates(): boolean {
-        const checkIntervalHours = vscode.workspace.getConfiguration('alcops').get<number>('checkUpdateInterval', 24);
-        const checkIntervalMs = checkIntervalHours * 60 * 60 * 1000;
+        const checkIntervalMs = getUpdateSettings().checkIntervalHours * 60 * 60 * 1000;
         const lastCheck = this.getLastCheckTime();
 
         if (lastCheck === undefined) {

@@ -68,10 +68,51 @@
     "configuration": {
       "title": "ALCops",
       "properties": {
+        "alcops.updates.mode": {
+          "type": "string",
+          "scope": "application",
+          "enum": [
+            "auto",
+            "notify",
+            "manual"
+          ],
+          "enumDescriptions": [
+            "Download and install updates automatically.",
+            "Show a notification when an update is available (recommended).",
+            "Never check automatically. Use the \"ALCops: Check for Updates\" command."
+          ],
+          "default": "notify",
+          "markdownDescription": "How ALCops handles analyzer updates. Updates follow `#alcops.updates.channel#` and are checked every `#alcops.updates.checkInterval#` hours, at startup and during long sessions."
+        },
+        "alcops.updates.channel": {
+          "type": "string",
+          "scope": "application",
+          "enum": [
+            "stable",
+            "beta",
+            "alpha"
+          ],
+          "enumDescriptions": [
+            "Latest recommended version for production.",
+            "Pre-release versions for testing new features.",
+            "Experimental versions with the latest features."
+          ],
+          "default": "stable",
+          "markdownDescription": "Which ALCops.Analyzers releases to receive. Switching channels installs the latest version of the new channel, which can be a lower version."
+        },
+        "alcops.updates.checkInterval": {
+          "type": "number",
+          "scope": "application",
+          "default": 24,
+          "minimum": 1,
+          "maximum": 720,
+          "markdownDescription": "Hours between automatic update checks (1-720). Not used when `#alcops.updates.mode#` is `manual`."
+        },
         "alcops.automaticUpdates": {
           "type": "boolean",
           "default": true,
-          "description": "Automatically check for updates when VS Code starts. Updates follow the selected Version Channel."
+          "description": "Automatically check for updates when VS Code starts. Updates follow the selected Version Channel.",
+          "markdownDeprecationMessage": "Deprecated: use `#alcops.updates.mode#` instead (`false` is `manual`)."
         },
         "alcops.updateNotification": {
           "type": "string",
@@ -86,7 +127,8 @@
             "Only update when manually triggered via command"
           ],
           "default": "notify-only",
-          "description": "How to handle available updates"
+          "description": "How to handle available updates",
+          "markdownDeprecationMessage": "Deprecated: use `#alcops.updates.mode#` instead."
         },
         "alcops.versionChannel": {
           "type": "string",
@@ -101,14 +143,16 @@
             "Alpha - Experimental versions with latest features"
           ],
           "default": "stable",
-          "description": "Select which release versions to receive"
+          "description": "Select which release versions to receive",
+          "markdownDeprecationMessage": "Deprecated: use `#alcops.updates.channel#` instead."
         },
         "alcops.checkUpdateInterval": {
           "type": "number",
           "default": 24,
           "minimum": 1,
           "maximum": 720,
-          "description": "Hours between automatic update checks"
+          "description": "Hours between automatic update checks",
+          "markdownDeprecationMessage": "Deprecated: use `#alcops.updates.checkInterval#` instead."
         },
         "alcops.showCodeActionProgress": {
           "type": "boolean",

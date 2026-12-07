@@ -44,7 +44,7 @@ export class StatusBarManager {
         // Listen for configuration changes
         const configChangeDisposable = vscode.workspace.onDidChangeConfiguration(
             (event) => {
-                if (event.affectsConfiguration('alcops.versionChannel')) {
+                if (event.affectsConfiguration('alcops.updates.channel') || event.affectsConfiguration('alcops.versionChannel')) {
                     this.versionInfo = null;
                     this.updateStatusBar();
                 } else if (event.affectsConfiguration('al.codeAnalyzers')) {

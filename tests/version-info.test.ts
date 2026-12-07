@@ -6,7 +6,10 @@ vi.mock('vscode', () => ({
         getExtension: () => ({ packageJSON: { version: '0.0.0-test' } }),
     },
     workspace: {
-        getConfiguration: () => ({ get: (_key: string, fallback: string) => fallback }),
+        getConfiguration: () => ({
+            get: (_key: string, fallback: string) => fallback,
+            inspect: () => undefined,
+        }),
     },
 }));
 

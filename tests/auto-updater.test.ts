@@ -1,10 +1,12 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import type * as vscode from 'vscode';
 
 const mocks = vi.hoisted(() => ({
     showInformationMessage: vi.fn(),
     showErrorMessage: vi.fn(),
+    /** Global (user) values of the `alcops` settings, keyed relative to the section. */
     config: {} as Record<string, unknown>,
+    configListeners: [] as Array<(event: { affectsConfiguration(section: string): boolean }) => void>,
     queryLatestVersion: vi.fn(),
     downloadALCopsAnalyzers: vi.fn(),
     readManifest: vi.fn(),
@@ -39,7 +41,12 @@ vi.mock('vscode', () => {
         workspace: {
             getConfiguration: () => ({
                 get: (key: string, fallback: unknown) => (key in mocks.config ? mocks.config[key] : fallback),
+                inspect: (key: string) => (key in mocks.config ? { key, globalValue: mocks.config[key] } : undefined),
             }),
+            onDidChangeConfiguration: (listener: (event: { affectsConfiguration(section: string): boolean }) => void) => {
+                mocks.configListeners.push(listener);
+                return { dispose: () => { mocks.configListeners = mocks.configListeners.filter(l => l !== listener); } };
+            },
         },
     };
 });
@@ -108,6 +115,7 @@ describe('AutoUpdater', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         mocks.config = {};
+        mocks.configListeners = [];
         mocks.getALExtension.mockReturnValue({ extensionPath: '/al', packageJSON: { version: AL_VERSION } });
         mocks.getAnalyzersPath.mockReturnValue('/al/bin');
         mocks.getPendingUpdate.mockReturnValue(null);
@@ -224,7 +232,7 @@ describe('AutoUpdater', () => {
         });
 
         it('does not auto-install a skipped version', async () => {
-            mocks.config.updateNotification = 'auto-install';
+            mocks.config['updates.mode'] = 'auto';
             await versionManager.setSkippedVersion('2.0.0');
 
             await updater.performStartupChecks();
@@ -425,6 +433,218 @@ describe('AutoUpdater', () => {
             expect(mocks.downloadALCopsAnalyzers).not.toHaveBeenCalled();
             expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
             expect(mocks.showInformationMessage).not.toHaveBeenCalled();
+        });
+    });
+
+    describe('update mode', () => {
+        beforeEach(() => {
+            mocks.queryLatestVersion.mockResolvedValue('2.0.0');
+        });
+
+        it('auto: installs the latest version without prompting (startup keeps the locked-files prompt)', async () => {
+            mocks.config['updates.mode'] = 'auto';
+
+            await updater.performStartupChecks();
+
+            expect(mocks.showInformationMessage).not.toHaveBeenCalled();
+            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['2.0.0', { lockedFiles: 'prompt' }]]);
+        });
+
+        it('records the check time before querying, also when the query fails', async () => {
+            let checkTimeWhenQueried: number | undefined;
+            mocks.queryLatestVersion.mockImplementationOnce(() => {
+                checkTimeWhenQueried = versionManager.getLastCheckTime();
+                return Promise.resolve(null);
+            });
+
+            await updater.performStartupChecks();
+
+            expect(checkTimeWhenQueried).toBeTypeOf('number');
+            expect(versionManager.shouldCheckForUpdates()).toBe(false);
+        });
+
+        it('manual: does not check for updates', async () => {
+            mocks.config['updates.mode'] = 'manual';
+
+            await updater.performStartupChecks();
+
+            expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
+            expect(mocks.showInformationMessage).not.toHaveBeenCalled();
+        });
+
+        it('falls back to the legacy user settings when the new key is not set', async () => {
+            mocks.config.updateNotification = 'auto-install';
+
+            await updater.performStartupChecks();
+
+            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['2.0.0', { lockedFiles: 'prompt' }]]);
+        });
+
+        it('legacy automaticUpdates: false disables the check', async () => {
+            mocks.config.automaticUpdates = false;
+            mocks.config.updateNotification = 'auto-install';
+
+            await updater.performStartupChecks();
+
+            expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
+        });
+
+        it('the new key wins over the legacy one', async () => {
+            mocks.config['updates.mode'] = 'notify';
+            mocks.config.updateNotification = 'auto-install';
+
+            await updater.performStartupChecks();
+
+            expect(mocks.showInformationMessage).toHaveBeenCalledTimes(1);
+            expect(mocks.downloadALCopsAnalyzers).not.toHaveBeenCalled();
+        });
+
+        it('queries the configured channel', async () => {
+            mocks.config['updates.channel'] = 'beta';
+
+            await updater.performStartupChecks();
+
+            expect(mocks.queryLatestVersion).toHaveBeenCalledWith('beta');
+        });
+    });
+
+    describe('periodic checks', () => {
+        const HOUR = 60 * 60 * 1000;
+
+        // Just past the due time (the scheduler adds a 1 s margin; the jitter is 0 here)
+        const DUE = 24 * HOUR + 1000;
+
+        beforeEach(() => {
+            vi.useFakeTimers();
+            vi.spyOn(Math, 'random').mockReturnValue(0);
+            mocks.queryLatestVersion.mockResolvedValue('2.0.0');
+        });
+
+        afterEach(() => {
+            updater.dispose();
+            vi.restoreAllMocks();
+            vi.useRealTimers();
+        });
+
+        it('is busy while an update prompt is open', async () => {
+            let answer: (choice: string | undefined) => void = () => { /* replaced below */ };
+            mocks.showInformationMessage.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+
+            const check = updater.checkUpdatesManually();
+            await vi.waitFor(() => expect(mocks.showInformationMessage).toHaveBeenCalled());
+            expect(updater.isBusy()).toBe(true);
+
+            answer(undefined);
+            await check;
+            expect(updater.isBusy()).toBe(false);
+        });
+
+        it('runs the update check when the interval has passed', async () => {
+            await versionManager.setLastCheckTime();
+            updater.startPeriodicChecks();
+
+            await vi.advanceTimersByTimeAsync(24 * HOUR);
+            expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
+
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(mocks.queryLatestVersion).toHaveBeenCalledTimes(1);
+            expect(mocks.showInformationMessage).toHaveBeenCalledTimes(1);
+        });
+
+        it('auto mode defers the install without the locked-files modal', async () => {
+            mocks.config['updates.mode'] = 'auto';
+            await versionManager.setLastCheckTime();
+            updater.startPeriodicChecks();
+
+            await vi.advanceTimersByTimeAsync(DUE);
+
+            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['2.0.0', { lockedFiles: 'defer' }]]);
+        });
+
+        it('does not run pending installs or reinstalls', async () => {
+            await versionManager.setLastCheckTime();
+            mocks.getPendingUpdate.mockReturnValue('1.5.0');
+            setInstalled('1.0.0', '17.0.0');
+            updater.startPeriodicChecks();
+
+            await vi.advanceTimersByTimeAsync(DUE);
+
+            // Neither the pending 1.5.0 nor the reinstall runs; only the update check (a prompt for 2.0.0)
+            expect(mocks.downloadALCopsAnalyzers).not.toHaveBeenCalled();
+            expect(mocks.queryLatestVersion).toHaveBeenCalledTimes(1);
+            expect(mocks.showInformationMessage).toHaveBeenCalledTimes(1);
+        });
+
+        it('does not download, prompt or toast again when that version is already pending', async () => {
+            mocks.config['updates.mode'] = 'auto';
+            mocks.getPendingUpdate.mockReturnValue('2.0.0');
+            await versionManager.setLastCheckTime();
+            updater.startPeriodicChecks();
+
+            await vi.advanceTimersByTimeAsync(DUE);
+
+            expect(mocks.queryLatestVersion).toHaveBeenCalledTimes(1);
+            expect(mocks.downloadALCopsAnalyzers).not.toHaveBeenCalled();
+            expect(mocks.showInformationMessage).not.toHaveBeenCalled();
+            expect(mocks.showTimedMessage).not.toHaveBeenCalled();
+        });
+
+        it('still offers the latest version when a different version is pending', async () => {
+            mocks.getPendingUpdate.mockReturnValue('1.5.0');
+            await versionManager.setLastCheckTime();
+            updater.startPeriodicChecks();
+
+            await vi.advanceTimersByTimeAsync(DUE);
+
+            expect(mocks.showInformationMessage).toHaveBeenCalledWith(
+                'ALCops update available: 1.0.0 → 2.0.0', 'Install Now', 'Skip This Version');
+        });
+
+        it('a different pending version does not block a periodic auto-install', async () => {
+            mocks.config['updates.mode'] = 'auto';
+            mocks.getPendingUpdate.mockReturnValue('1.5.0');
+            await versionManager.setLastCheckTime();
+            updater.startPeriodicChecks();
+
+            await vi.advanceTimersByTimeAsync(DUE);
+
+            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['2.0.0', { lockedFiles: 'defer' }]]);
+        });
+
+        it('does not open a second prompt while one is still open', async () => {
+            await versionManager.setLastCheckTime();
+            mocks.showInformationMessage.mockReturnValue(new Promise(() => { /* never answered */ }));
+            updater.startPeriodicChecks();
+
+            await vi.advanceTimersByTimeAsync(DUE);
+            expect(mocks.showInformationMessage).toHaveBeenCalledTimes(1);
+
+            // A manual prompt is open as well; the scheduler keeps waiting
+            void updater.checkUpdatesManually();
+            await vi.advanceTimersByTimeAsync(72 * HOUR);
+            expect(mocks.showInformationMessage).toHaveBeenCalledTimes(2);
+        });
+
+        it('reschedules when the update settings change and stops in manual mode', async () => {
+            await versionManager.setLastCheckTime();
+            updater.startPeriodicChecks();
+            expect(mocks.configListeners).toHaveLength(1);
+
+            mocks.config['updates.mode'] = 'manual';
+            mocks.configListeners.forEach(l => l({ affectsConfiguration: (section: string) => section === 'alcops.updates' }));
+            await vi.advanceTimersByTimeAsync(48 * HOUR);
+            expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
+        });
+
+        it('dispose stops the timer and the settings listener', async () => {
+            await versionManager.setLastCheckTime();
+            updater.startPeriodicChecks();
+
+            updater.dispose();
+            await vi.advanceTimersByTimeAsync(48 * HOUR);
+
+            expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
+            expect(mocks.configListeners).toHaveLength(0);
         });
     });
 
