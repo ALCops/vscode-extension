@@ -6,7 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ## [Unreleased]
 
+### Added
+- Periodic update check during long sessions: ALCops now checks for updates every `alcops.updates.checkInterval` hours while VS Code stays open, not only at startup. Windows share the check time, so several windows do not check twice, and no check runs while an update prompt is still open ([#99](https://github.com/ALCops/vscode-extension/issues/99))
+
 ### Changed
+- The update settings are consolidated under `alcops.updates.*`: `alcops.updates.mode` (`auto` / `notify` / `manual`), `alcops.updates.channel` and `alcops.updates.checkInterval`. They are machine-wide (application scope). Values of the old settings in the user settings are migrated automatically on startup; workspace settings files are not changed ([#99](https://github.com/ALCops/vscode-extension/issues/99))
+- `alcops.automaticUpdates`, `alcops.updateNotification`, `alcops.versionChannel` and `alcops.checkUpdateInterval` are deprecated and will be removed in a later release ([#99](https://github.com/ALCops/vscode-extension/issues/99))
 - Type-aware ESLint rules (no floating promises, no `any`), `.editorconfig` and `.gitattributes` for consistent formatting ([#95](https://github.com/ALCops/vscode-extension/issues/95))
 - The update notification now offers "Install Now" and "Skip This Version", replacing "Remind Later" and "Never". A skipped version is no longer offered or auto-installed by the automatic check, but "Check for Updates" still offers it, newer releases are offered again, and installing the skipped version clears the skip ([#96](https://github.com/ALCops/vscode-extension/issues/96))
 - All installs (command, update check, pending and reinstall at startup) now go through a single install pipeline with a typed outcome ([#96](https://github.com/ALCops/vscode-extension/issues/96))
