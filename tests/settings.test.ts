@@ -99,28 +99,57 @@ describe('planMigration', () => {
             ['updates.checkInterval', 48],
         ]);
         expect(plan.removals).toEqual(['updateNotification', 'versionChannel', 'checkUpdateInterval']);
+        expect(plan.conflicts).toEqual([]);
     });
 
-    it('never overwrites a new key that is already set, but still removes the legacy key', () => {
+    it('keeps a legacy key that conflicts with a new key that is already set, without overwriting it', () => {
         const plan = planMigration(
             { mode: 'notify', channel: 'stable' },
             { updateNotification: 'auto-install', versionChannel: 'beta', checkUpdateInterval: 6 },
         );
 
         expect(plan.writes).toEqual([['updates.checkInterval', 6]]);
-        expect(plan.removals).toEqual(['updateNotification', 'versionChannel', 'checkUpdateInterval']);
+        expect(plan.removals).toEqual(['checkUpdateInterval']);
+        expect(plan.conflicts).toEqual(['updateNotification', 'versionChannel']);
+    });
+
+    it('removes a legacy key whose mapped value matches the new key that is already set', () => {
+        expect(planMigration(
+            { mode: 'manual', channel: 'beta', checkInterval: 6 },
+            { automaticUpdates: false, updateNotification: 'auto-install', versionChannel: 'beta', checkUpdateInterval: 6 },
+        )).toEqual({
+            writes: [],
+            removals: ['automaticUpdates', 'updateNotification', 'versionChannel', 'checkUpdateInterval'],
+            conflicts: [],
+        });
+    });
+
+    it('removes automaticUpdates: true even next to a conflicting mode', () => {
+        expect(planMigration({ mode: 'notify' }, { automaticUpdates: true, updateNotification: 'auto-install' })).toEqual({
+            writes: [],
+            removals: ['automaticUpdates'],
+            conflicts: ['updateNotification'],
+        });
     });
 
     it('removes automaticUpdates: true without writing anything', () => {
-        expect(planMigration({}, { automaticUpdates: true })).toEqual({ writes: [], removals: ['automaticUpdates'] });
+        expect(planMigration({}, { automaticUpdates: true })).toEqual({ writes: [], removals: ['automaticUpdates'], conflicts: [] });
+        expect(planMigration({ mode: 'auto' }, { automaticUpdates: true })).toEqual({ writes: [], removals: ['automaticUpdates'], conflicts: [] });
     });
 
     it('removes a legacy key with an invalid value without writing it', () => {
-        expect(planMigration({}, { versionChannel: 'nightly' })).toEqual({ writes: [], removals: ['versionChannel'] });
+        expect(planMigration({}, { versionChannel: 'nightly' })).toEqual({ writes: [], removals: ['versionChannel'], conflicts: [] });
     });
 
     it('is a no-op without legacy values', () => {
-        expect(planMigration({ mode: 'auto' }, {})).toEqual({ writes: [], removals: [] });
+        expect(planMigration({ mode: 'auto' }, {})).toEqual({ writes: [], removals: [], conflicts: [] });
+    });
+
+    it('is idempotent with a conflict: no writes and no removals on the next run', () => {
+        const current = { channel: 'stable' };
+        const legacy = { versionChannel: 'beta' };
+        expect(planMigration(current, legacy)).toEqual({ writes: [], removals: [], conflicts: ['versionChannel'] });
+        expect(planMigration(current, legacy)).toEqual({ writes: [], removals: [], conflicts: ['versionChannel'] });
     });
 
     it('is idempotent: the state after a run plans nothing', () => {
@@ -129,7 +158,7 @@ describe('planMigration', () => {
         expect(first.writes).toEqual([['updates.mode', 'manual'], ['updates.channel', 'beta']]);
 
         const afterNew = { mode: 'manual', channel: 'beta' };
-        expect(planMigration(afterNew, {})).toEqual({ writes: [], removals: [] });
+        expect(planMigration(afterNew, {})).toEqual({ writes: [], removals: [], conflicts: [] });
     });
 });
 
@@ -259,14 +288,24 @@ describe('VS Code wrappers', () => {
             expect(mocks.update).not.toHaveBeenCalled();
         });
 
-        it('does not overwrite a new key that is already set', async () => {
+        it('keeps a conflicting legacy key, does not overwrite the new key and logs it', async () => {
             mocks.config['updates.mode'] = { globalValue: 'notify' };
             mocks.config.updateNotification = { globalValue: 'auto-install' };
 
             await migrateLegacySettings();
 
-            expect(mocks.update.mock.calls).toEqual([['updateNotification', undefined, 1]]);
+            expect(mocks.update).not.toHaveBeenCalled();
+            expect(mocks.logInfo).toHaveBeenCalledWith(expect.stringContaining('Ignoring deprecated setting alcops.updateNotification'));
             expect(getUpdateSettings().mode).toBe('notify');
+        });
+
+        it('removes a legacy key that matches the new key that is already set', async () => {
+            mocks.config['updates.channel'] = { globalValue: 'beta' };
+            mocks.config.versionChannel = { globalValue: 'beta' };
+
+            await migrateLegacySettings();
+
+            expect(mocks.update.mock.calls).toEqual([['versionChannel', undefined, 1]]);
         });
 
         it('keeps the legacy keys and never throws when a write fails', async () => {

@@ -248,15 +248,27 @@ export type InstallOutcome =
     | { kind: 'deferred'; version: string }
     | { kind: 'cancelled'; version: string };
 
-export async function downloadALCopsAnalyzers(version: string): Promise<InstallOutcome> {
+/**
+ * What to do when analyzer files are locked:
+ * - `prompt` (default): ask the user with a modal (relaunch, install on next start, cancel).
+ * - `defer`: no modal; schedule the install for the next startup. Used by background checks
+ *   that must not interrupt the user mid-session.
+ */
+export type LockedFilesPolicy = 'prompt' | 'defer';
+
+export interface DownloadOptions {
+    lockedFiles?: LockedFilesPolicy;
+}
+
+export async function downloadALCopsAnalyzers(version: string, options: DownloadOptions = {}): Promise<InstallOutcome> {
     // Use mutex to ensure only one installation at a time - prevents race conditions
-    return installationMutex.withLock(() => downloadALCopsAnalyzersInternal(version));
+    return installationMutex.withLock(() => downloadALCopsAnalyzersInternal(version, options.lockedFiles ?? 'prompt'));
 }
 
 /**
  * Internal implementation (wrapped by mutex)
  */
-async function downloadALCopsAnalyzersInternal(version: string): Promise<InstallOutcome> {
+async function downloadALCopsAnalyzersInternal(version: string, lockedFilesPolicy: LockedFilesPolicy): Promise<InstallOutcome> {
     const lowerPackageName = PACKAGE_NAME.toLowerCase();
     const lowerVersion = version.toLowerCase();
     const downloadUrl = `https://api.nuget.org/v3-flatcontainer/${lowerPackageName}/${lowerVersion}/${lowerPackageName}.${lowerVersion}.nupkg`;
@@ -298,7 +310,7 @@ async function downloadALCopsAnalyzersInternal(version: string): Promise<Install
             throw new Error(`Source lib folder not found: ${sourceLibPath}`);
         }
 
-        const lockResult = await handleLockedFiles(targetPath, version);
+        const lockResult = await handleLockedFiles(targetPath, version, lockedFilesPolicy);
         if (lockResult !== 'proceed') {
             return { kind: lockResult, version };
         }
@@ -330,11 +342,25 @@ async function downloadALCopsAnalyzersInternal(version: string): Promise<Install
     }
 }
 
-async function handleLockedFiles(targetPath: string, version: string): Promise<'proceed' | 'deferred' | 'cancelled'> {
+/**
+ * Decide how to continue when analyzer files are locked. Exported for unit tests.
+ */
+export async function handleLockedFiles(
+    targetPath: string,
+    version: string,
+    policy: LockedFilesPolicy = 'prompt'
+): Promise<'proceed' | 'deferred' | 'cancelled'> {
     const lockCheck = checkDirectoryForLockedFiles(targetPath);
     if (!lockCheck.isLocked) { return 'proceed'; }
 
     log.warn(`Locked files detected: ${lockCheck.lockedFiles.join(', ')}`);
+    if (policy === 'defer') {
+        markAsPendingUpdate(targetPath, version);
+        log.info(`ALCops v${version} installation deferred to the next startup without prompting (analyzer files are locked).`);
+        showTimedMessage(`ALCops v${version} will be installed on next VS Code startup.`);
+        return 'deferred';
+    }
+
     const userChoice = await promptUserForLockedFiles(targetPath, version);
 
     if (userChoice === 'cancel') {

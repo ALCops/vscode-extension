@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
 import { VersionManager } from './version-manager.js';
-import { queryLatestVersion, downloadALCopsAnalyzers, type InstallOutcome } from './downloader.js';
+import { queryLatestVersion, downloadALCopsAnalyzers, type InstallOutcome, type LockedFilesPolicy } from './downloader.js';
 import { getPendingUpdate } from './manifest-manager.js';
 import { getAnalyzersPath, getALExtension } from './al-extension-handler.js';
 import { formatError, showTimedMessage } from './utils.js';
@@ -16,6 +16,14 @@ const SKIP_VERSION = 'Skip This Version';
  * install was refused because another one is still running.
  */
 export type InstallResult = InstallOutcome | { kind: 'busy'; version: string };
+
+/** Options of {@link AutoUpdater.install}. */
+export interface InstallOptions {
+    reason: string;
+    interactive: boolean;
+    /** What to do when analyzer files are locked. Defaults to the modal prompt. */
+    lockedFiles?: LockedFilesPolicy;
+}
 
 export class AutoUpdater {
     private readonly _onDidInstallAnalyzers = new vscode.EventEmitter<string>();
@@ -73,7 +81,7 @@ export class AutoUpdater {
             log.debug('AL extension is not installed. Skipping the periodic update check.');
             return;
         }
-        await this.performUpdateCheck();
+        await this.performUpdateCheck({ periodic: true });
     }
 
     /**
@@ -81,7 +89,7 @@ export class AutoUpdater {
      * Never throws: failures are logged and reported, and the method returns null.
      * Returns `busy` without downloading when another install is already running.
      */
-    async install(version: string, opts: { reason: string; interactive: boolean }): Promise<InstallResult | null> {
+    async install(version: string, opts: InstallOptions): Promise<InstallResult | null> {
         if (this.inFlightInstall) {
             log.info(`Skipping ALCops v${version} install (${opts.reason}): an installation is already in progress.`);
             if (opts.interactive) {
@@ -98,14 +106,16 @@ export class AutoUpdater {
         }
     }
 
-    private async runInstall(version: string, opts: { reason: string; interactive: boolean }): Promise<InstallResult | null> {
+    private async runInstall(version: string, opts: InstallOptions): Promise<InstallResult | null> {
         log.info(`Installing ALCops v${version} (${opts.reason})...`);
         if (opts.interactive) {
             showTimedMessage(`ALCops: Installing v${version}...`);
         }
 
         try {
-            const outcome = await downloadALCopsAnalyzers(version);
+            const outcome = opts.lockedFiles
+                ? await downloadALCopsAnalyzers(version, { lockedFiles: opts.lockedFiles })
+                : await downloadALCopsAnalyzers(version);
             switch (outcome.kind) {
                 case 'installed':
                     this._onDidInstallAnalyzers.fire(version);
@@ -192,7 +202,7 @@ export class AutoUpdater {
                 return;
             }
 
-            await this.performUpdateCheck();
+            await this.performUpdateCheck({ periodic: false });
         } catch (error) {
             log.error('Error during startup checks:', error);
         }
@@ -277,20 +287,24 @@ export class AutoUpdater {
 
     /**
      * Perform the automatic update check, honouring the update settings.
-     * A skipped version is never offered or auto-installed.
+     * A skipped version is never offered or auto-installed. A periodic check (mid-session)
+     * never shows the locked-files modal: an auto-install with locked files is deferred to
+     * the next startup instead.
      */
-    private async performUpdateCheck(): Promise<void> {
+    private async performUpdateCheck(opts: { periodic: boolean }): Promise<void> {
         if (getUpdateSettings().mode === 'manual' || !this.versionManager.shouldCheckForUpdates()) {
             return;
         }
+
+        // Claim the check slot before querying, so other windows that share the check time
+        // skip this round. A failed query then waits a full interval.
+        await this.versionManager.setLastCheckTime();
 
         const latestVersion = await this.resolveTargetVersion();
         if (!latestVersion) {
             log.info('Could not determine latest ALCops version');
             return;
         }
-
-        await this.versionManager.setLastCheckTime();
 
         if (!this.versionManager.isNewVersionAvailable(latestVersion)) {
             return;
@@ -304,7 +318,11 @@ export class AutoUpdater {
         // Read again: the mode may have changed while the latest version was queried
         switch (getUpdateSettings().mode) {
             case 'auto':
-                await this.install(latestVersion, { reason: 'automatic update', interactive: true });
+                await this.install(latestVersion, {
+                    reason: opts.periodic ? 'periodic automatic update' : 'automatic update',
+                    interactive: true,
+                    lockedFiles: opts.periodic ? 'defer' : 'prompt',
+                });
                 break;
             case 'notify':
                 await this.promptForUpdate(latestVersion, { manual: false });

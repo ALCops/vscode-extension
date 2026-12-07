@@ -5,6 +5,15 @@ import { log } from './logger.js';
 /** Minimum time between two periodic ticks, so a failing check (e.g. offline) cannot busy-loop. */
 export const RETRY_FLOOR_MS = 60 * 60 * 1000;
 
+/**
+ * Added to a non-zero delay so the timer does not fire a few ms before the check is due,
+ * which would make the interval gate skip the check and push it back by the retry floor.
+ */
+export const DUE_MARGIN_MS = 1000;
+
+/** Upper bound of the random delay added to every timer, so windows do not check at the same moment. */
+export const MAX_JITTER_MS = 5 * 60 * 1000;
+
 interface Disposable {
     dispose(): void;
 }
@@ -21,6 +30,8 @@ export interface UpdateSchedulerDeps {
     /** Subscribe to changes of the update settings. */
     onSettingsChanged(listener: () => void): Disposable;
     now?(): number;
+    /** Random number in [0, 1) for the jitter; defaults to `Math.random`. */
+    random?(): number;
 }
 
 /**
@@ -73,9 +84,14 @@ export class UpdateScheduler implements Disposable {
 
         const now = this.deps.now?.() ?? Date.now();
         let delay = computeNextCheckDelay(this.deps.getLastCheckTime(), settings.checkIntervalHours, now);
-        if (applyRetryFloor) {
-            delay = Math.min(MAX_TIMEOUT_MS, Math.max(delay, RETRY_FLOOR_MS));
+        if (delay > 0) {
+            delay += DUE_MARGIN_MS;
         }
+        if (applyRetryFloor) {
+            delay = Math.max(delay, RETRY_FLOOR_MS);
+        }
+        const random = this.deps.random?.() ?? Math.random();
+        delay = Math.min(MAX_TIMEOUT_MS, delay + Math.floor(random * MAX_JITTER_MS));
 
         this.timer = setTimeout(() => void this.tick(), delay);
         log.debug(`Next periodic update check in ${Math.round(delay / 60000)} minutes.`);

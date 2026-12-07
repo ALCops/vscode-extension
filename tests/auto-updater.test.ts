@@ -441,13 +441,26 @@ describe('AutoUpdater', () => {
             mocks.queryLatestVersion.mockResolvedValue('2.0.0');
         });
 
-        it('auto: installs the latest version without prompting', async () => {
+        it('auto: installs the latest version without prompting (startup keeps the locked-files prompt)', async () => {
             mocks.config['updates.mode'] = 'auto';
 
             await updater.performStartupChecks();
 
             expect(mocks.showInformationMessage).not.toHaveBeenCalled();
-            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['2.0.0']]);
+            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['2.0.0', { lockedFiles: 'prompt' }]]);
+        });
+
+        it('records the check time before querying, also when the query fails', async () => {
+            let checkTimeWhenQueried: number | undefined;
+            mocks.queryLatestVersion.mockImplementationOnce(() => {
+                checkTimeWhenQueried = versionManager.getLastCheckTime();
+                return Promise.resolve(null);
+            });
+
+            await updater.performStartupChecks();
+
+            expect(checkTimeWhenQueried).toBeTypeOf('number');
+            expect(versionManager.shouldCheckForUpdates()).toBe(false);
         });
 
         it('manual: does not check for updates', async () => {
@@ -464,7 +477,7 @@ describe('AutoUpdater', () => {
 
             await updater.performStartupChecks();
 
-            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['2.0.0']]);
+            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['2.0.0', { lockedFiles: 'prompt' }]]);
         });
 
         it('legacy automaticUpdates: false disables the check', async () => {
@@ -498,13 +511,18 @@ describe('AutoUpdater', () => {
     describe('periodic checks', () => {
         const HOUR = 60 * 60 * 1000;
 
+        // Just past the due time (the scheduler adds a 1 s margin; the jitter is 0 here)
+        const DUE = 24 * HOUR + 1000;
+
         beforeEach(() => {
             vi.useFakeTimers();
+            vi.spyOn(Math, 'random').mockReturnValue(0);
             mocks.queryLatestVersion.mockResolvedValue('2.0.0');
         });
 
         afterEach(() => {
             updater.dispose();
+            vi.restoreAllMocks();
             vi.useRealTimers();
         });
 
@@ -525,12 +543,22 @@ describe('AutoUpdater', () => {
             await versionManager.setLastCheckTime();
             updater.startPeriodicChecks();
 
-            await vi.advanceTimersByTimeAsync(23 * HOUR);
+            await vi.advanceTimersByTimeAsync(24 * HOUR);
             expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
 
-            await vi.advanceTimersByTimeAsync(1 * HOUR);
+            await vi.advanceTimersByTimeAsync(1000);
             expect(mocks.queryLatestVersion).toHaveBeenCalledTimes(1);
             expect(mocks.showInformationMessage).toHaveBeenCalledTimes(1);
+        });
+
+        it('auto mode defers the install without the locked-files modal', async () => {
+            mocks.config['updates.mode'] = 'auto';
+            await versionManager.setLastCheckTime();
+            updater.startPeriodicChecks();
+
+            await vi.advanceTimersByTimeAsync(DUE);
+
+            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['2.0.0', { lockedFiles: 'defer' }]]);
         });
 
         it('does not run pending installs or reinstalls', async () => {
@@ -539,7 +567,7 @@ describe('AutoUpdater', () => {
             setInstalled('1.0.0', '17.0.0');
             updater.startPeriodicChecks();
 
-            await vi.advanceTimersByTimeAsync(24 * HOUR);
+            await vi.advanceTimersByTimeAsync(DUE);
 
             expect(mocks.getPendingUpdate).not.toHaveBeenCalled();
             expect(mocks.downloadALCopsAnalyzers).not.toHaveBeenCalled();
@@ -551,7 +579,7 @@ describe('AutoUpdater', () => {
             mocks.showInformationMessage.mockReturnValue(new Promise(() => { /* never answered */ }));
             updater.startPeriodicChecks();
 
-            await vi.advanceTimersByTimeAsync(24 * HOUR);
+            await vi.advanceTimersByTimeAsync(DUE);
             expect(mocks.showInformationMessage).toHaveBeenCalledTimes(1);
 
             // A manual prompt is open as well; the scheduler keeps waiting

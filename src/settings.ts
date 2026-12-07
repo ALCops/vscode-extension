@@ -116,29 +116,66 @@ export function mapLegacyToNew(legacy: RawLegacySettings): Partial<UpdateSetting
 export interface MigrationPlan {
     writes: Array<[NewKey, UpdateMode | UpdateChannel | number]>;
     removals: LegacyKey[];
+    /**
+     * Legacy keys kept because their value differs from a new key that was already set
+     * (e.g. a per-profile legacy value next to the application-scoped new key). The new
+     * value wins; the legacy key stays so its deprecation warning remains visible.
+     */
+    conflicts: LegacyKey[];
 }
+
+/** Which legacy keys feed which new key. */
+const MIGRATION_GROUPS: ReadonlyArray<{
+    newKey: NewKey;
+    field: keyof RawNewSettings;
+    mappedField: keyof UpdateSettings;
+    legacyKeys: readonly LegacyKey[];
+}> = [
+    { newKey: NEW_KEYS.mode, field: 'mode', mappedField: 'mode', legacyKeys: ['automaticUpdates', 'updateNotification'] },
+    { newKey: NEW_KEYS.channel, field: 'channel', mappedField: 'channel', legacyKeys: ['versionChannel'] },
+    { newKey: NEW_KEYS.checkInterval, field: 'checkInterval', mappedField: 'checkIntervalHours', legacyKeys: ['checkUpdateInterval'] },
+];
 
 /**
  * Plan the migration of one scope. A new key is written only when it is not set yet,
- * so an explicit new value is never overwritten. Every legacy key that is set is removed,
- * also when the new key already existed. Running the plan twice gives an empty plan.
+ * so an explicit new value is never overwritten. A set legacy key is removed when it was
+ * migrated in this run, when its mapped value equals the new value, or when it maps to
+ * nothing (`automaticUpdates: true`, unknown values). A legacy key that conflicts with an
+ * already-set new key is kept and reported as a conflict. The plan is idempotent: after
+ * applying it, planning again gives no writes and no removals.
  */
 export function planMigration(currentNew: RawNewSettings, currentLegacy: RawLegacySettings): MigrationPlan {
     const mapped = mapLegacyToNew(currentLegacy);
-    const writes: MigrationPlan['writes'] = [];
+    const plan: MigrationPlan = { writes: [], removals: [], conflicts: [] };
 
-    if (currentNew.mode === undefined && mapped.mode !== undefined) {
-        writes.push([NEW_KEYS.mode, mapped.mode]);
-    }
-    if (currentNew.channel === undefined && mapped.channel !== undefined) {
-        writes.push([NEW_KEYS.channel, mapped.channel]);
-    }
-    if (currentNew.checkInterval === undefined && mapped.checkIntervalHours !== undefined) {
-        writes.push([NEW_KEYS.checkInterval, mapped.checkIntervalHours]);
+    for (const group of MIGRATION_GROUPS) {
+        const setKeys = group.legacyKeys.filter(key => currentLegacy[key] !== undefined);
+        if (setKeys.length === 0) {
+            continue;
+        }
+
+        const mappedValue = mapped[group.mappedField];
+        const existing = currentNew[group.field];
+        if (mappedValue === undefined || existing === mappedValue) {
+            plan.removals.push(...setKeys); // Nothing to migrate, or already in place
+        } else if (existing === undefined) {
+            plan.writes.push([group.newKey, mappedValue]);
+            plan.removals.push(...setKeys);
+        } else {
+            // Conflict: keep the keys that carry a value; `automaticUpdates: true` maps to nothing
+            for (const key of setKeys) {
+                if (key === 'automaticUpdates' && currentLegacy[key] === true) {
+                    plan.removals.push(key);
+                } else {
+                    plan.conflicts.push(key);
+                }
+            }
+        }
     }
 
-    const removals = LEGACY_KEYS.filter(key => currentLegacy[key] !== undefined);
-    return { writes, removals };
+    // Keep the removals in the declared key order
+    plan.removals.sort((a, b) => LEGACY_KEYS.indexOf(a) - LEGACY_KEYS.indexOf(b));
+    return plan;
 }
 
 /**
@@ -209,8 +246,8 @@ export async function migrateLegacySettings(): Promise<void> {
     try {
         const config = vscode.workspace.getConfiguration('alcops');
         const plan = planMigration(readGlobalNew(config), readGlobalLegacy(config));
-        if (plan.writes.length === 0 && plan.removals.length === 0) {
-            return;
+        for (const key of plan.conflicts) {
+            log.info(`Ignoring deprecated setting alcops.${key}: it differs from the alcops.updates.* setting that is already set. Remove it from the user settings.`);
         }
 
         for (const [key, value] of plan.writes) {

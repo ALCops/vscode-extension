@@ -72,13 +72,18 @@ export function activate(context: vscode.ExtensionContext) {
     );
 
     // In the background, after the commands are registered so they are available immediately:
-    // migrate the legacy update settings (user scope only), run the startup checks (pending
-    // updates, reinstallation, auto-updates), then start the periodic update check. None of
-    // these steps rejects. While an install is running, AutoUpdater refuses a second one
+    // migrate the legacy update settings (user scope only), then start the periodic update check
+    // and run the startup checks (pending updates, reinstallation, auto-updates). The periodic
+    // check starts independently of the startup checks, which can wait on an open prompt for a
+    // long time; its first tick is at least an hour away and is skipped while a prompt is open or
+    // an install is running. While an install is running, AutoUpdater refuses a second one
     // (e.g. from a command); the installation mutex in the downloader remains a lower-level safeguard.
     void migrateLegacySettings()
-        .then(() => autoUpdater.performStartupChecks())
-        .then(() => autoUpdater.startPeriodicChecks());
+        .then(() => {
+            autoUpdater.startPeriodicChecks();
+            return autoUpdater.performStartupChecks();
+        })
+        .catch((error: unknown) => log.error('Error during the startup sequence:', error));
 }
 
 // This method is called when your extension is deactivated

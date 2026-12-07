@@ -7,7 +7,7 @@ vi.mock('../src/logger.js', () => ({
     log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
-import { UpdateScheduler, RETRY_FLOOR_MS } from '../src/update-scheduler.js';
+import { UpdateScheduler, RETRY_FLOOR_MS, DUE_MARGIN_MS, MAX_JITTER_MS } from '../src/update-scheduler.js';
 import { MAX_TIMEOUT_MS, type UpdateSettings } from '../src/settings.js';
 
 const HOUR = 60 * 60 * 1000;
@@ -20,6 +20,7 @@ describe('UpdateScheduler', () => {
     let settingsListener: (() => void) | undefined;
     let listenerDisposed: boolean;
     let scheduler: UpdateScheduler;
+    let random: number;
 
     beforeEach(() => {
         vi.useFakeTimers();
@@ -27,6 +28,7 @@ describe('UpdateScheduler', () => {
         lastCheck = Date.now();
         busy = false;
         listenerDisposed = false;
+        random = 0;
         settingsListener = undefined;
         // A successful check records the check time, like AutoUpdater.performUpdateCheck
         runCheck = vi.fn(() => {
@@ -42,6 +44,7 @@ describe('UpdateScheduler', () => {
                 settingsListener = listener;
                 return { dispose: () => { listenerDisposed = true; } };
             },
+            random: () => random,
         });
     });
 
@@ -54,15 +57,29 @@ describe('UpdateScheduler', () => {
         lastCheck = Date.now() - 20 * HOUR;
         scheduler.start();
 
-        await vi.advanceTimersByTimeAsync(4 * HOUR - 1);
+        // Fires just after the check is due (margin), not a few ms before it
+        await vi.advanceTimersByTimeAsync(4 * HOUR);
+        expect(runCheck).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(DUE_MARGIN_MS);
+        expect(runCheck).toHaveBeenCalledTimes(1);
+
+        // Reschedules one interval later
+        await vi.advanceTimersByTimeAsync(24 * HOUR + DUE_MARGIN_MS);
+        expect(runCheck).toHaveBeenCalledTimes(2);
+    });
+
+    it('adds a random jitter of up to five minutes', async () => {
+        lastCheck = Date.now() - 20 * HOUR;
+        random = 0.5;
+        scheduler.start();
+
+        await vi.advanceTimersByTimeAsync(4 * HOUR + DUE_MARGIN_MS + MAX_JITTER_MS / 2 - 1);
         expect(runCheck).not.toHaveBeenCalled();
 
         await vi.advanceTimersByTimeAsync(1);
         expect(runCheck).toHaveBeenCalledTimes(1);
-
-        // Reschedules one interval later
-        await vi.advanceTimersByTimeAsync(24 * HOUR);
-        expect(runCheck).toHaveBeenCalledTimes(2);
+        expect(MAX_JITTER_MS).toBe(5 * 60 * 1000);
     });
 
     it('waits at least the retry floor after start, because the startup already checked', async () => {
