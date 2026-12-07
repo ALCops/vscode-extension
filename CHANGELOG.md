@@ -8,6 +8,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ### Changed
 - Type-aware ESLint rules (no floating promises, no `any`), `.editorconfig` and `.gitattributes` for consistent formatting ([#95](https://github.com/ALCops/vscode-extension/issues/95))
+- The update notification now offers "Install Now" and "Skip This Version", replacing "Remind Later" and "Never". A skipped version is no longer offered or auto-installed by the automatic check, but "Check for Updates" still offers it, newer releases are offered again, and installing the skipped version clears the skip ([#96](https://github.com/ALCops/vscode-extension/issues/96))
+- All installs (command, update check, pending and reinstall at startup) now go through a single install pipeline with a typed outcome ([#96](https://github.com/ALCops/vscode-extension/issues/96))
+
+### Fixed
+- No false "installed successfully" message when an install is deferred to the next startup or cancelled because analyzer files are locked ([#96](https://github.com/ALCops/vscode-extension/issues/96))
+- Dismissing the locked-files prompt now shows an "installation cancelled" message instead of an error ([#96](https://github.com/ALCops/vscode-extension/issues/96))
+- ALCops commands are available immediately after activation instead of failing with "command not found" while the startup checks run ([#96](https://github.com/ALCops/vscode-extension/issues/96))
+- Deferring or cancelling the pending install at startup no longer shows a second locked-files prompt for the reinstall, and an install started while another one is running is refused instead of deploying the same files twice ([#96](https://github.com/ALCops/vscode-extension/issues/96))
+- "Check for Updates" now records the check time even when ALCops is already up to date ([#96](https://github.com/ALCops/vscode-extension/issues/96))
 
 ## [1.5.0] - 2026-12-06
 

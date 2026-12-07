@@ -4,6 +4,7 @@ import { getALExtension, getAnalyzersPath, type ExtensionPackageJson } from './a
 import { log } from './logger.js';
 
 const LAST_UPDATE_CHECK_KEY = 'alcops.lastUpdateCheck';
+const SKIPPED_VERSION_KEY = 'alcops.skippedVersion';
 
 export class VersionManager {
     constructor(private context: vscode.ExtensionContext) { }
@@ -20,6 +21,28 @@ export class VersionManager {
      */
     async setLastCheckTime(): Promise<void> {
         await this.context.globalState.update(LAST_UPDATE_CHECK_KEY, Date.now());
+    }
+
+    /**
+     * Get the version the user chose to skip in the automatic update check
+     */
+    getSkippedVersion(): string | undefined {
+        return this.context.globalState.get<string>(SKIPPED_VERSION_KEY);
+    }
+
+    /**
+     * Remember a version the automatic update check should no longer offer.
+     * Only that exact version is skipped; newer releases are offered again.
+     */
+    async setSkippedVersion(version: string): Promise<void> {
+        await this.context.globalState.update(SKIPPED_VERSION_KEY, version);
+    }
+
+    /**
+     * Forget the skipped version (e.g. after the user installed it anyway)
+     */
+    async clearSkippedVersion(): Promise<void> {
+        await this.context.globalState.update(SKIPPED_VERSION_KEY, undefined);
     }
 
     /**
