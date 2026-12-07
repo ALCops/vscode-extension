@@ -5,6 +5,8 @@ import { getPendingUpdate } from './manifest-manager.js';
 import { getAnalyzersPath, getALExtension } from './al-extension-handler.js';
 import { formatError, showTimedMessage } from './utils.js';
 import { log } from './logger.js';
+import { getUpdateSettings, LEGACY_SETTING_IDS, UPDATE_SETTINGS_SECTION } from './settings.js';
+import { UpdateScheduler } from './update-scheduler.js';
 
 const INSTALL_NOW = 'Install Now';
 const SKIP_VERSION = 'Skip This Version';
@@ -23,7 +25,56 @@ export class AutoUpdater {
     /** The install currently running, so a second caller does not deploy the same files again. */
     private inFlightInstall: Promise<InstallResult | null> | undefined;
 
+    /** Number of update prompts currently open (a manual and an automatic one can overlap). */
+    private openPrompts = 0;
+
+    private scheduler: UpdateScheduler | undefined;
+    private disposed = false;
+
     constructor(private versionManager: VersionManager) { }
+
+    /**
+     * True while an update prompt is open or an install is running.
+     * The periodic check is skipped then, so it never opens a second prompt.
+     */
+    isBusy(): boolean {
+        return this.openPrompts > 0 || this.inFlightInstall !== undefined;
+    }
+
+    /**
+     * Start the periodic update check during long sessions. Call after the startup checks,
+     * which already ran the first update check. Reschedules when the update settings change.
+     */
+    startPeriodicChecks(): void {
+        if (this.scheduler || this.disposed) {
+            return;
+        }
+        this.scheduler = new UpdateScheduler({
+            getSettings: getUpdateSettings,
+            getLastCheckTime: () => this.versionManager.getLastCheckTime(),
+            isBusy: () => this.isBusy(),
+            runCheck: () => this.performPeriodicCheck(),
+            onSettingsChanged: (listener) => vscode.workspace.onDidChangeConfiguration((event) => {
+                if (event.affectsConfiguration(UPDATE_SETTINGS_SECTION)
+                    || LEGACY_SETTING_IDS.some(id => event.affectsConfiguration(id))) {
+                    listener();
+                }
+            }),
+        });
+        this.scheduler.start();
+    }
+
+    /**
+     * One tick of the periodic check: only the update check. Pending installs and
+     * reinstalls stay startup-only.
+     */
+    private async performPeriodicCheck(): Promise<void> {
+        if (!getALExtension()) {
+            log.debug('AL extension is not installed. Skipping the periodic update check.');
+            return;
+        }
+        await this.performUpdateCheck();
+    }
 
     /**
      * The single install path. Owns logging, user-facing messages and the install event.
@@ -167,9 +218,7 @@ export class AutoUpdater {
      * Resolve the latest version from the configured channel
      */
     private async resolveTargetVersion(): Promise<string | null> {
-        const channel = vscode.workspace.getConfiguration('alcops')
-            .get<string>('versionChannel', 'stable') as 'stable' | 'beta' | 'alpha';
-        return queryLatestVersion(channel);
+        return queryLatestVersion(getUpdateSettings().channel);
     }
 
     /**
@@ -231,8 +280,7 @@ export class AutoUpdater {
      * A skipped version is never offered or auto-installed.
      */
     private async performUpdateCheck(): Promise<void> {
-        const config = vscode.workspace.getConfiguration('alcops');
-        if (!config.get<boolean>('automaticUpdates', true) || !this.versionManager.shouldCheckForUpdates()) {
+        if (getUpdateSettings().mode === 'manual' || !this.versionManager.shouldCheckForUpdates()) {
             return;
         }
 
@@ -253,19 +301,22 @@ export class AutoUpdater {
             return;
         }
 
-        switch (config.get<string>('updateNotification', 'notify-only')) {
-            case 'auto-install':
+        // Read again: the mode may have changed while the latest version was queried
+        switch (getUpdateSettings().mode) {
+            case 'auto':
                 await this.install(latestVersion, { reason: 'automatic update', interactive: true });
                 break;
-            case 'notify-only':
+            case 'notify':
                 await this.promptForUpdate(latestVersion, { manual: false });
+                break;
+            case 'manual':
                 break;
         }
     }
 
     /**
      * Offer an update with "Install Now" and "Skip This Version". Dismissing does nothing,
-     * so the next automatic check (one `checkUpdateInterval` later) asks again.
+     * so the next automatic check (one `alcops.updates.checkInterval` later) asks again.
      */
     private async promptForUpdate(version: string, opts: { manual: boolean }): Promise<void> {
         const currentVersion = this.versionManager.getInstalledALCopsVersionFromManifest();
@@ -273,7 +324,13 @@ export class AutoUpdater {
             ? `ALCops update available: ${currentVersion} → ${version}`
             : `ALCops: Ready to install version ${version}`;
 
-        const result = await vscode.window.showInformationMessage(message, INSTALL_NOW, SKIP_VERSION);
+        let result: string | undefined;
+        this.openPrompts++;
+        try {
+            result = await vscode.window.showInformationMessage(message, INSTALL_NOW, SKIP_VERSION);
+        } finally {
+            this.openPrompts--;
+        }
         if (result && !this.versionManager.isNewVersionAvailable(version)) {
             // The prompt can stay open for a long time; meanwhile the version may have been installed.
             log.debug(`ALCops v${version} is already installed. Ignoring the update prompt choice.`);
@@ -289,6 +346,9 @@ export class AutoUpdater {
     }
 
     dispose(): void {
+        this.disposed = true;
+        this.scheduler?.dispose();
+        this.scheduler = undefined;
         this._onDidInstallAnalyzers.dispose();
     }
 }

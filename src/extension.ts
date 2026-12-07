@@ -8,6 +8,7 @@ import { CodeActionProgressTracker } from './code-action-progress.js';
 import { initLogger, log } from './logger.js';
 import { gatherVersionInfo, formatClipboardText, formatVersionBanner } from './version-info.js';
 import { showTimedMessage } from './utils.js';
+import { migrateLegacySettings } from './settings.js';
 
 // This method is called when your extension is activated
 // Your extension is activated the very first time the command is executed
@@ -70,11 +71,14 @@ export function activate(context: vscode.ExtensionContext) {
         copyVersionInfoDisposable
     );
 
-    // Run startup checks (pending updates, reinstallation, auto-updates) in the background,
-    // after the commands are registered so they are available immediately. While an install
-    // is running, AutoUpdater refuses a second one (e.g. from a command); the installation
-    // mutex in the downloader remains a lower-level safeguard.
-    void autoUpdater.performStartupChecks();
+    // In the background, after the commands are registered so they are available immediately:
+    // migrate the legacy update settings (user scope only), run the startup checks (pending
+    // updates, reinstallation, auto-updates), then start the periodic update check. None of
+    // these steps rejects. While an install is running, AutoUpdater refuses a second one
+    // (e.g. from a command); the installation mutex in the downloader remains a lower-level safeguard.
+    void migrateLegacySettings()
+        .then(() => autoUpdater.performStartupChecks())
+        .then(() => autoUpdater.startPeriodicChecks());
 }
 
 // This method is called when your extension is deactivated
