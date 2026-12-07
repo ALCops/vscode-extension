@@ -25,7 +25,7 @@ export function isFileLocked(filePath: string): boolean {
         return false;
     } catch (error) {
         if (error instanceof Error) {
-            const code = (error as any).code;
+            const code = (error as NodeJS.ErrnoException).code;
             // Windows lock-related error codes
             if (code === 'EACCES' || code === 'EPERM' || code === 'EBUSY') {
                 return true;

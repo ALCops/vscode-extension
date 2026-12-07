@@ -1,6 +1,6 @@
 import * as vscode from 'vscode';
-import { readManifest } from './manifest-manager.js';
-import { getALExtension, getAnalyzersPath } from './al-extension-handler.js';
+import { readManifest, type ALCopsManifest } from './manifest-manager.js';
+import { getALExtension, getAnalyzersPath, type ExtensionPackageJson } from './al-extension-handler.js';
 import { log } from './logger.js';
 
 const LAST_UPDATE_CHECK_KEY = 'alcops.lastUpdateCheck';
@@ -48,9 +48,9 @@ export class VersionManager {
     /**
      * Check if the AL extension has been updated since the last installation
      */
-    hasALExtensionChanged(currentExtension: vscode.Extension<any>): boolean {
+    hasALExtensionChanged(currentExtension: vscode.Extension<unknown>): boolean {
         const manifestVersion = this.getALExtensionVersionFromManifest();
-        const currentVersion = currentExtension.packageJSON.version;
+        const currentVersion = (currentExtension.packageJSON as ExtensionPackageJson).version;
 
         // Extension changed if there's no manifest or version differs
         return !manifestVersion || manifestVersion !== currentVersion;
@@ -61,7 +61,7 @@ export class VersionManager {
      * Handles AL extension lookup, manifest reading, and error handling
      * @private
      */
-    private readManifestValue<T>(extractor: (manifest: any) => T | undefined): T | null {
+    private readManifestValue<T>(extractor: (manifest: ALCopsManifest) => T | undefined): T | null {
         try {
             const targetPath = getAnalyzersPath();
             if (!targetPath) {
@@ -75,7 +75,7 @@ export class VersionManager {
 
             return extractor(manifest) || null;
         } catch (error) {
-            log.warn(`Failed to read manifest value: ${error}`);
+            log.warn(`Failed to read manifest value: ${String(error)}`);
             return null;
         }
     }

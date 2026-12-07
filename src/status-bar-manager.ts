@@ -25,7 +25,7 @@ export class StatusBarManager {
             const analyzerPath = getAnalyzersPath();
             // Fall back to default analyzers when the path cannot be resolved
             this.codeAnalyzersManager = new CodeAnalyzersManager(analyzerPath ?? '');
-        } catch (error) {
+        } catch {
             // Initialize with default analyzers even if error occurs
             this.codeAnalyzersManager = new CodeAnalyzersManager('');
         }
@@ -122,7 +122,7 @@ export class StatusBarManager {
 
     private getActiveAnalyzers(uri: vscode.Uri | undefined): string[] {
         const raw = vscode.workspace.getConfiguration('al', uri).get<string | string[]>('codeAnalyzers', '');
-        return Array.isArray(raw) ? raw : (raw as string).split(',').map(a => a.trim()).filter(a => a);
+        return Array.isArray(raw) ? raw : raw.split(',').map(a => a.trim()).filter(a => a);
     }
 
     /**
@@ -142,7 +142,7 @@ export class StatusBarManager {
      */
     private async selectCodeAnalyzers(): Promise<void> {
         if (!this.codeAnalyzersManager) {
-            vscode.window.showErrorMessage('Code Analyzers manager not initialized');
+            void vscode.window.showErrorMessage('Code Analyzers manager not initialized');
             return;
         }
 
@@ -221,7 +221,7 @@ export class StatusBarManager {
                 : `Selected ${count} Code Analyzer${count === 1 ? '' : 's'}.`;
             showTimedMessage(message);
         } catch (error) {
-            vscode.window.showErrorMessage(`Failed to update Code Analyzers: ${error}`);
+            void vscode.window.showErrorMessage(`Failed to update Code Analyzers: ${String(error)}`);
             log.error('Error updating Code Analyzers:', error);
         }
 

@@ -127,7 +127,7 @@
     "watch": "tsc -watch -p ./",
     "clean": "node -e \"['out','dist'].forEach(d => require('fs').rmSync(d, {recursive:true,force:true}))\"",
     "pretest": "npm run compile && npm run lint",
-    "lint": "eslint src",
+    "lint": "eslint src --max-warnings 0",
     "unit-test": "vitest run"
   },
   "devDependencies": {

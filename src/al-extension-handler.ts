@@ -6,9 +6,17 @@ import { log } from './logger.js';
 const AL_EXTENSION_ID = 'ms-dynamics-smb.al';
 
 /**
+ * The subset of an extension's package.json that ALCops reads.
+ * VS Code types `Extension.packageJSON` as `any`.
+ */
+export interface ExtensionPackageJson {
+    version: string;
+}
+
+/**
  * Get the AL extension, or null if not installed
  */
-export function getALExtension(): vscode.Extension<any> | null {
+export function getALExtension(): vscode.Extension<unknown> | null {
     return vscode.extensions.getExtension(AL_EXTENSION_ID) || null;
 }
 
