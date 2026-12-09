@@ -10,7 +10,7 @@ import { compare, prerelease, valid } from 'semver';
 import { getTargetFrameworkFromAssembly } from './dotnet-parser.js';
 import { readManifest, writeManifest, createManifest, markAsPendingUpdate, clearPendingUpdate } from './manifest-manager.js';
 import { checkDirectoryForLockedFiles } from './file-lock-handler.js';
-import { stageAndReplaceFiles, cleanupOldBackups } from './file-staging.js';
+import { stageAndReplaceFiles, cleanupAsideFolders } from './file-staging.js';
 import { getALExtension, promptUserForLockedFiles, type ExtensionPackageJson } from './al-extension-handler.js';
 import { resolveAnalyzersDir, getAnalyzersDirCandidates, CODE_ANALYSIS_DLL } from './analyzers-layout.js';
 import { launchNewVSCodeWindow } from './vscode-launcher.js';
@@ -315,8 +315,13 @@ async function downloadALCopsAnalyzersInternal(version: string, lockedFilesPolic
             return { kind: lockResult, version };
         }
 
-        // Stage files with rollback capability
-        const stagingResult = stageAndReplaceFiles(sourceLibPath, targetPath);
+        // Files of the previous install that the new package no longer ships are moved aside too
+        const previousFiles = readManifest(targetPath)?.files;
+        const newFiles = fs.readdirSync(sourceLibPath);
+        const staleFiles = Array.isArray(previousFiles) ? previousFiles.filter(file => !newFiles.includes(file)) : [];
+
+        // Rename the old files aside, copy the new ones in, roll back on failure
+        const stagingResult = stageAndReplaceFiles(sourceLibPath, targetPath, { staleFiles });
         if (!stagingResult.success) {
             const newLockCheck = checkDirectoryForLockedFiles(targetPath);
             if (newLockCheck.isLocked) {
@@ -329,7 +334,7 @@ async function downloadALCopsAnalyzersInternal(version: string, lockedFilesPolic
         const manifest = createManifest(version, (alExtension.packageJSON as ExtensionPackageJson).version, targetFramework, sourceLibPath);
         writeManifest(targetPath, manifest);
         clearPendingUpdate(targetPath);
-        cleanupOldBackups(targetPath);
+        cleanupAsideFolders(targetPath);
         return { kind: 'installed', version };
     } finally {
         if (tempDir && fs.existsSync(tempDir)) {

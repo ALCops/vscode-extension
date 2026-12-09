@@ -16,7 +16,7 @@ export interface ALCopsManifest {
     pendingVersion?: string;
 }
 
-const MANIFEST_FILE_NAME = '.alcops-manifest.json';
+export const MANIFEST_FILE_NAME = '.alcops-manifest.json';
 
 /**
  * Write the manifest file to the Analyzers folder
