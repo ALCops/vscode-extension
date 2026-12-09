@@ -334,6 +334,14 @@ describe('file staging', () => {
             expect(asideDirs()).toEqual([]);
         });
 
+        it('keeps an aside folder with a timestamp slightly in the future', () => {
+            makeFolder(`${ASIDE_DIR_NAME}/${NOW + 1000}`);
+
+            cleanupAsideFolders(targetDir, { now: NOW });
+
+            expect(asideDirs()).toEqual([`${NOW + 1000}`]);
+        });
+
         it('falls back to the mtime for a folder name without a timestamp', () => {
             makeFolder(`${ASIDE_DIR_NAME}/manual`);
 

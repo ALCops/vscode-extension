@@ -283,9 +283,10 @@ export function cleanupAsideFolders(targetDir: string, opts: CleanupOptions = {}
                 log.debug(`Could not read ${ASIDE_DIR_NAME}/${entry}: ${formatError(error)}`);
                 continue;
             }
-            // A negative age (timestamp in the future, clock skew) counts as old enough
+            // Recent means within the threshold in either direction: an mtime can be slightly ahead
+            // of `now`, while a timestamp far in the future (clock skew) counts as old enough
             const age = now - created;
-            if (age >= 0 && age < ASIDE_MIN_AGE_MS) {
+            if (Math.abs(age) < ASIDE_MIN_AGE_MS) {
                 log.debug(`Keeping recent ${ASIDE_DIR_NAME}/${entry} until a later start.`);
                 continue;
             }
