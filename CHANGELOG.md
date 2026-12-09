@@ -7,7 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 ## [Unreleased]
 
 ### Added
-- Periodic update check during long sessions: ALCops now checks for updates every `alcops.updates.checkInterval` hours while VS Code stays open, not only at startup. Windows share the check time and each check claims it before querying NuGet, with a small random delay, which reduces duplicate checks across windows. No check runs while an update prompt is still open, and in `auto` mode a mid-session install with locked analyzer files is deferred to the next startup instead of showing the relaunch dialog ([#99](https://github.com/ALCops/vscode-extension/issues/99))
+- Periodic update check during long sessions: ALCops now checks for updates every `alcops.updates.checkInterval` hours while VS Code stays open, not only at startup. Windows share the check time and each check claims it before querying NuGet, with a small random delay, which reduces duplicate checks across windows. No check runs while an update prompt is still open ([#99](https://github.com/ALCops/vscode-extension/issues/99))
 
 ### Changed
 - The update settings are consolidated under `alcops.updates.*`: `alcops.updates.mode` (`auto` / `notify` / `manual`), `alcops.updates.channel` and `alcops.updates.checkInterval`. They are machine-wide (application scope). Values of the old settings in the user settings are migrated automatically on startup; workspace settings files are not changed. An old setting whose value differs from an `alcops.updates.*` setting that is already set is kept (and ignored) instead of being removed ([#99](https://github.com/ALCops/vscode-extension/issues/99))
@@ -18,12 +18,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 - Analyzer DLLs that the AL Language server has locked are now replaced in place: the old files are renamed aside into `.alcops-old` (removed again on a later start) and the new ones copied in, followed by a non-modal "Reload Window" prompt. An install deferred to the next startup by an earlier version is completed once at startup ([#97](https://github.com/ALCops/vscode-extension/issues/97))
 
 ### Fixed
-- No false "installed successfully" message when an install is deferred to the next startup or cancelled because analyzer files are locked ([#96](https://github.com/ALCops/vscode-extension/issues/96))
-- Dismissing the locked-files prompt now shows an "installation cancelled" message instead of an error ([#96](https://github.com/ALCops/vscode-extension/issues/96))
 - ALCops commands are available immediately after activation instead of failing with "command not found" while the startup checks run ([#96](https://github.com/ALCops/vscode-extension/issues/96))
-- Deferring or cancelling the pending install at startup no longer shows a second locked-files prompt for the reinstall, and an install started while another one is running is refused instead of deploying the same files twice ([#96](https://github.com/ALCops/vscode-extension/issues/96))
+- An install started while another one is running is refused instead of deploying the same files twice ([#96](https://github.com/ALCops/vscode-extension/issues/96))
 - "Check for Updates" now records the check time even when ALCops is already up to date ([#96](https://github.com/ALCops/vscode-extension/issues/96))
-- A failed install now rolls back completely, including removing files that were newly added ([#97](https://github.com/ALCops/vscode-extension/issues/97))
+- A failed install now rolls back completely, including removing files that were newly added, and analyzer files missing from the analyzers folder are reinstalled at the next startup ([#97](https://github.com/ALCops/vscode-extension/issues/97))
 
 ### Removed
 - The modal locked-files dialog with "Close Window & Relaunch" and "Install on Next Start" ([#97](https://github.com/ALCops/vscode-extension/issues/97))
