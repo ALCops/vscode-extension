@@ -16,7 +16,7 @@ vi.mock('https', () => ({
     get: (...args: unknown[]) => mockHttpsGet(...args),
 }));
 
-import { findMatchingLibFolder, parseRegistrationIndex, queryNuGetRegistration } from '../src/downloader.js';
+import { findMatchingLibFolder, formatStagingError, parseRegistrationIndex, queryNuGetRegistration } from '../src/downloader.js';
 import type { RegistrationIndex } from '../src/downloader.js';
 
 describe('findMatchingLibFolder', () => {
@@ -424,5 +424,21 @@ describe('queryNuGetRegistration', () => {
         await queryNuGetRegistration('Test');
         const headers = capturedOpts.headers as Record<string, string>;
         expect(headers['User-Agent']).toMatch(/^NuGet VS VSIX\/\d+\.\d+\.\d+\S* \(Node\.js v\d+\.\d+\.\d+; /);
+    });
+});
+
+describe('formatStagingError', () => {
+    const failed = { success: false, replacedCount: 0, failedFiles: ['A.dll'], reason: 'Failed to replace A.dll: boom' };
+
+    it('adds a reload hint when a file is in use', () => {
+        for (const errorCode of ['EPERM', 'EBUSY', 'EACCES']) {
+            expect(formatStagingError({ ...failed, errorCode })).toBe(
+                'Failed to replace A.dll: boom. A file is in use by another process. Reload the window (and other windows with an AL project) and try again.');
+        }
+    });
+
+    it('keeps the reason for other errors', () => {
+        expect(formatStagingError({ ...failed, errorCode: 'ENOSPC' })).toBe('Failed to replace A.dll: boom');
+        expect(formatStagingError({ ...failed, reason: undefined })).toBe('Failed to stage and replace files');
     });
 });

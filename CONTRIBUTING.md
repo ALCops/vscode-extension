@@ -49,13 +49,11 @@ npm ci
 │   ├── code-analyzers-manager.ts # Discovers analyzers from manifest, manages quick-pick list
 │   ├── status-bar-manager.ts     # Status bar item showing active analyzer count
 │   ├── dotnet-parser.ts          # Scans the compiler DLL for TargetFrameworkAttribute to detect TFM
-│   ├── file-lock-handler.ts      # Detects locked DLLs (Windows EACCES/EPERM/EBUSY)
-│   ├── file-staging.ts           # Atomic file replacement with backup and rollback
-│   ├── al-extension-handler.ts   # Locates the AL extension and prompts for locked files
+│   ├── file-staging.ts           # Rename-aside file replacement with full rollback, cleanup of .alcops-old
+│   ├── al-extension-handler.ts   # Locates the AL extension and its analyzers folder
 │   ├── analyzers-layout.ts       # Resolves the analyzers folder (flat bin/ on AL 18+, bin/Analyzers before)
 │   ├── code-action-progress.ts   # Hooks the AL language client to show fix-all progress
 │   ├── fix-all-progress.ts       # Pure helpers for fix-all progress (scope, edit counts, messages)
-│   ├── vscode-launcher.ts        # Spawns a new VS Code window (cross-platform)
 │   ├── logger.ts                 # "ALCops" log output channel and logging facade
 │   ├── version-info.ts           # Gathers version info for the status bar tooltip, clipboard and log banners
 │   └── utils.ts                  # Shared helpers (formatError, showTimedMessage)
@@ -80,21 +78,20 @@ graph LR
     AU --> VM
     AU --> MM[manifest-manager.ts]
     AU --> AEH[al-extension-handler.ts]
+    AU --> FS[file-staging.ts]
 
     SBM --> CAM[code-analyzers-manager.ts]
     CAM --> MM
 
     DL --> MM
-    DL --> FLH[file-lock-handler.ts]
-    DL --> FS[file-staging.ts]
+    DL --> FS
     DL --> AEH
     DL --> DP[dotnet-parser.ts]
-    DL --> VL[vscode-launcher.ts]
     DL --> U[utils.ts]
 
     VM --> MM
     VM --> AEH
-    AEH --> FLH
+    FS --> MM
 
     CAP --> FAP[fix-all-progress.ts]
     CAP --> AEH
@@ -116,10 +113,11 @@ flowchart TD
     C --> F[Create StatusBarManager]
     C --> CP[Create CodeActionProgressTracker]
     E --> G[performStartupChecks]
-    G --> H{Pending update?}
-    H -- Yes --> I[Install pending version]
+    G --> CL[Clean up old .alcops-old folders]
+    CL --> H{Legacy pending update?}
+    H -- Yes --> I[Install legacy pending version once]
     H -- No --> J{Needs reinstallation?}
-    J -- Yes, AL ext changed --> K[Reinstall previous version]
+    J -- Yes, AL ext changed or files missing --> K[Reinstall previous version]
     J -- No --> L{Auto-updates enabled?}
     L -- Yes --> M[Check for updates]
     L -- No --> N[Done]
@@ -146,14 +144,15 @@ sequenceDiagram
     DL->>DL: extractZip (fflate)
     DL->>DL: getTargetFramework (Buffer.indexOf scan)
     DL->>DL: findMatchingLibFolder (net8.0, netstandard2.1, ...)
-    DL->>DL: handleLockedFiles
-    alt Files locked
-        DL->>MF: markAsPendingUpdate
-        DL-->>AU: Deferred
-    else Files available
-        DL->>ST: stageAndReplaceFiles (backup + copy + rollback)
-        DL->>MF: writeManifest
-        DL-->>AU: Success
+    DL->>ST: stageAndReplaceFiles (rename old files into .alcops-old, copy new ones)
+    ST->>MF: commit: writeManifest
+    alt Copy or manifest write failed
+        ST->>FS: Roll back (delete new files, rename old ones back)
+        DL-->>AU: throw Error
+    else Staged
+        DL->>ST: cleanupAsideFolders (older aside folders only)
+        DL-->>AU: installed (reloadRequired = AL extension active)
+        AU->>AU: Reload Window prompt (or success toast)
     end
 ```
 
@@ -161,8 +160,8 @@ sequenceDiagram
 ### Key Design Decisions
 
 - **InstallationMutex:** All downloads go through a single mutex in `downloader.ts`. This prevents race conditions when multiple triggers (startup check, manual command, background timer) try to install simultaneously.
-- **File staging with rollback:** `file-staging.ts` backs up existing DLLs before overwriting. On partial failure, it rolls back to the previous state. This avoids leaving the analyzers folder in a broken state.
-- **Locked file handling:** On Windows, the AL Language extension locks analyzer DLLs while active. The extension detects this and offers to defer the update to the next startup, or close and relaunch VS Code.
+- **Rename-aside staging with rollback:** `file-staging.ts` renames each existing DLL into `.alcops-old/<timestamp>/` before copying the new one in. On any failure, including the manifest write that runs as its last step, it deletes the new files and renames the old ones back, so the analyzers folder is never left half-updated.
+- **Locked file handling:** On Windows, the AL Language server keeps analyzer DLLs memory-mapped while active: they cannot be overwritten or deleted, but they can be renamed. So installs work while AL is running, and a non-modal "Reload Window" prompt activates the new version (other windows with an AL project need a reload too). `.alcops-old` folders older than 15 minutes are removed at startup (and after later installs) once nothing has them loaded. A `pendingUpdate` left in the manifest by older versions is installed once at startup and then removed.
 - **Target framework detection:** Rather than hardcoding which .NET TFM to use, `dotnet-parser.ts` scans `Microsoft.Dynamics.Nav.CodeAnalysis.dll` for the `TargetFrameworkAttribute` metadata string with `Buffer.indexOf()` (no PE parsing, no .NET runtime) to determine the correct `lib/` subfolder from the NuGet package.
 - **Zero-dependency zip extraction:** Uses `fflate` (pure JS, zero transitive dependencies) instead of `unzipper` to avoid bundling issues with optional AWS SDK requires.
 

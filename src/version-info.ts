@@ -50,7 +50,7 @@ export function gatherVersionInfo(): VersionInfo {
     const analyzersPath = getAnalyzersPath();
     const manifest = analyzersPath ? readManifest(analyzersPath) : null;
 
-    // A manifest created for a pending update carries the literal 'unknown'
+    // A legacy manifest created for a pending update carries the literal 'unknown'
     // placeholder; that is not an installed version.
     const analyzersVersion = manifest && manifest.alcopsVersion && manifest.alcopsVersion !== 'unknown'
         ? manifest.alcopsVersion
