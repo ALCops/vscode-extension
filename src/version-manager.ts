@@ -108,7 +108,8 @@ export class VersionManager {
      * This reads from the manifest in the AL extension's Analyzers folder
      */
     getInstalledALCopsVersionFromManifest(): string | null {
-        return this.readManifestValue(m => m.alcopsVersion);
+        // A legacy placeholder manifest (written for a pending update) carries 'unknown': not a version
+        return this.readManifestValue(m => (m.alcopsVersion === 'unknown' ? undefined : m.alcopsVersion));
     }
 
     /**

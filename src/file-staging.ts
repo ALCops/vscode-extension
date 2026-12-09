@@ -152,7 +152,12 @@ export function stageAndReplaceFiles(
         for (const file of sourceFiles) {
             currentFile = file;
             const targetFile = path.join(targetDir, file);
-            if (fs.existsSync(targetFile)) {
+            const targetStat = fs.lstatSync(targetFile, { throwIfNoEntry: false });
+            if (targetStat && !targetStat.isFile()) {
+                // Never move an AL-owned folder or link aside
+                throw new Error(`${file} exists in the analyzers folder but is not a regular file`);
+            }
+            if (targetStat) {
                 moveAside(file);
             }
             // Recorded before the copy, so a partly written file is removed on rollback too
@@ -278,7 +283,9 @@ export function cleanupAsideFolders(targetDir: string, opts: CleanupOptions = {}
                 log.debug(`Could not read ${ASIDE_DIR_NAME}/${entry}: ${formatError(error)}`);
                 continue;
             }
-            if (now - created < ASIDE_MIN_AGE_MS) {
+            // A negative age (timestamp in the future, clock skew) counts as old enough
+            const age = now - created;
+            if (age >= 0 && age < ASIDE_MIN_AGE_MS) {
                 log.debug(`Keeping recent ${ASIDE_DIR_NAME}/${entry} until a later start.`);
                 continue;
             }

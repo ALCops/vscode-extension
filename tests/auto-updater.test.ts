@@ -428,6 +428,16 @@ describe('AutoUpdater', () => {
             expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
         });
 
+        it('installs the latest version, not "unknown", for a legacy placeholder manifest', async () => {
+            mocks.readManifest.mockReturnValue({ alcopsVersion: 'unknown', alExtensionVersion: 'unknown', files: [] });
+            mocks.queryLatestVersion.mockResolvedValue('2.0.0');
+
+            await updater.performStartupChecks();
+
+            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['2.0.0']]);
+            expect(versionManager.isNewVersionAvailable('2.0.0')).toBe(true);
+        });
+
         it('resolves the latest version for a reinstall without a known version', async () => {
             setInstalled(null);
             mocks.queryLatestVersion.mockResolvedValue('2.0.0');

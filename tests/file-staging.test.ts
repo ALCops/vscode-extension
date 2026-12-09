@@ -145,6 +145,22 @@ describe('file staging', () => {
             expect(snapshot(targetDir)).toEqual({ 'A.dll': 'new A', 'Owned/x.txt': 'AL' });
         });
 
+        it('fails and rolls back when a package file name is a folder in the target', () => {
+            write(targetDir, { 'A.dll': 'old A' });
+            fs.mkdirSync(path.join(targetDir, 'B.dll'));
+            write(path.join(targetDir, 'B.dll'), { 'x.txt': 'AL' });
+            write(sourceDir, { 'A.dll': 'new A', 'B.dll': 'new B' });
+            const before = snapshot(targetDir);
+
+            const result = stageAndReplaceFiles(sourceDir, targetDir);
+
+            expect(result.success).toBe(false);
+            expect(result.failedFiles).toEqual(['B.dll']);
+            expect(result.reason).toContain('is not a regular file');
+            expect(snapshot(targetDir)).toEqual(before);
+            expect(asideDirs()).toEqual([]);
+        });
+
         it('reports the error code of the failure', () => {
             write(targetDir, { 'A.dll': 'old A' });
             write(sourceDir, { 'A.dll': 'new A' });
@@ -308,6 +324,14 @@ describe('file staging', () => {
 
             expect(asideDirs()).toEqual([recent]);
             expect(fs.existsSync(path.join(targetDir, '.backup-999'))).toBe(false);
+        });
+
+        it('removes an aside folder with a timestamp in the future (clock skew)', () => {
+            makeFolder(`${ASIDE_DIR_NAME}/${NOW + 60 * 60 * 1000}`);
+
+            cleanupAsideFolders(targetDir, { now: NOW });
+
+            expect(asideDirs()).toEqual([]);
         });
 
         it('falls back to the mtime for a folder name without a timestamp', () => {
