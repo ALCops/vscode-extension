@@ -12,7 +12,12 @@ export interface ALCopsManifest {
     downloadedAt: string;
     targetFramework: string;
     files: string[];
+    /**
+     * @deprecated Written by versions before rename-aside replacement (#97) to install on the next
+     * startup. Still read once at startup ({@link getLegacyPendingUpdate}), never written.
+     */
     pendingUpdate?: boolean;
+    /** @deprecated See {@link ALCopsManifest.pendingUpdate}. */
     pendingVersion?: string;
 }
 
@@ -73,66 +78,32 @@ export function createManifest(
 }
 
 /**
- * Mark a version as pending for installation on next startup
+ * The version a legacy manifest marked for installation on the next startup, if any.
  */
-export function markAsPendingUpdate(
-    targetPath: string,
-    pendingVersion: string
-): void {
-    try {
-        let manifest = readManifest(targetPath);
-
-        // If no manifest exists yet, create a minimal one
-        if (!manifest) {
-            manifest = {
-                alcopsVersion: 'unknown',
-                alExtensionVersion: 'unknown',
-                downloadedAt: new Date().toISOString(),
-                targetFramework: 'unknown',
-                files: [],
-                pendingUpdate: true,
-                pendingVersion: pendingVersion,
-            };
-        } else {
-            manifest.pendingUpdate = true;
-            manifest.pendingVersion = pendingVersion;
-        }
-
-        writeManifest(targetPath, manifest);
-        log.info(`Marked ALCops v${pendingVersion} as pending for next startup`);
-    } catch (error) {
-        log.warn(`Failed to mark pending update: ${formatError(error)}`);
-    }
-}
-
-/**
- * Get pending update version if one exists
- */
-export function getPendingUpdate(targetPath: string): string | null {
+export function getLegacyPendingUpdate(targetPath: string): string | null {
     try {
         const manifest = readManifest(targetPath);
-        log.debug(`getPendingUpdate: manifest exists=${!!manifest}, pendingUpdate=${manifest?.pendingUpdate}, version=${manifest?.pendingVersion}`);
-        if (manifest?.pendingUpdate && manifest?.pendingVersion) {
+        if (manifest?.pendingUpdate && manifest.pendingVersion) {
             return manifest.pendingVersion;
         }
     } catch (error) {
-        log.warn(`Failed to get pending update: ${formatError(error)}`);
+        log.warn(`Failed to read the legacy pending update: ${formatError(error)}`);
     }
     return null;
 }
 
 /**
- * Clear pending update flag
+ * Remove the legacy pending update fields from the manifest. Does not write when they are absent.
  */
-export function clearPendingUpdate(targetPath: string): void {
+export function clearLegacyPendingUpdate(targetPath: string): void {
     try {
         const manifest = readManifest(targetPath);
-        if (manifest) {
-            manifest.pendingUpdate = false;
-            manifest.pendingVersion = undefined;
+        if (manifest && ('pendingUpdate' in manifest || 'pendingVersion' in manifest)) {
+            delete manifest.pendingUpdate;
+            delete manifest.pendingVersion;
             writeManifest(targetPath, manifest);
         }
     } catch (error) {
-        log.warn(`Failed to clear pending update: ${formatError(error)}`);
+        log.warn(`Failed to clear the legacy pending update: ${formatError(error)}`);
     }
 }
