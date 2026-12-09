@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
     readManifest: vi.fn(),
     getLegacyPendingUpdate: vi.fn(),
     clearLegacyPendingUpdate: vi.fn(),
+    verifyAnalyzerInstallation: vi.fn(),
     cleanupAsideFolders: vi.fn(),
     executeCommand: vi.fn(),
     getALExtension: vi.fn(),
@@ -64,6 +65,7 @@ vi.mock('../src/manifest-manager.js', () => ({
     readManifest: mocks.readManifest,
     getLegacyPendingUpdate: mocks.getLegacyPendingUpdate,
     clearLegacyPendingUpdate: mocks.clearLegacyPendingUpdate,
+    verifyAnalyzerInstallation: mocks.verifyAnalyzerInstallation,
 }));
 
 vi.mock('../src/file-staging.js', () => ({
@@ -128,6 +130,7 @@ describe('AutoUpdater', () => {
         mocks.getALExtension.mockReturnValue({ extensionPath: '/al', packageJSON: { version: AL_VERSION } });
         mocks.getAnalyzersPath.mockReturnValue('/al/bin');
         mocks.getLegacyPendingUpdate.mockReturnValue(null);
+        mocks.verifyAnalyzerInstallation.mockReturnValue({ isValid: true, missingFiles: [] });
         mocks.downloadALCopsAnalyzers.mockImplementation((version: string) => Promise.resolve({ kind: 'installed', version, reloadRequired: false }));
         mocks.executeCommand.mockResolvedValue(undefined);
         mocks.showInformationMessage.mockResolvedValue(undefined);
@@ -410,6 +413,17 @@ describe('AutoUpdater', () => {
 
             await updater.performStartupChecks();
 
+            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['1.0.0']]);
+            expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
+        });
+
+        it('reinstalls the installed version when files from the manifest are missing', async () => {
+            mocks.verifyAnalyzerInstallation.mockReturnValue({ isValid: false, missingFiles: ['ALCops.Common.dll'] });
+            mocks.queryLatestVersion.mockResolvedValue('2.0.0');
+
+            await updater.performStartupChecks();
+
+            expect(mocks.verifyAnalyzerInstallation).toHaveBeenCalledWith('/al/bin');
             expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['1.0.0']]);
             expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
         });

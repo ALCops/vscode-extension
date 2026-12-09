@@ -9,7 +9,7 @@ vi.mock('../src/logger.js', () => ({
     log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
-import { getLegacyPendingUpdate, clearLegacyPendingUpdate, MANIFEST_FILE_NAME } from '../src/manifest-manager.js';
+import { getLegacyPendingUpdate, clearLegacyPendingUpdate, verifyAnalyzerInstallation, createManifest, MANIFEST_FILE_NAME } from '../src/manifest-manager.js';
 
 describe('legacy pending update', () => {
     let tempDir: string;
@@ -83,5 +83,38 @@ describe('legacy pending update', () => {
         fs.rmSync(manifestPath);
         clearLegacyPendingUpdate(tempDir);
         expect(fs.existsSync(manifestPath)).toBe(false);
+    });
+});
+
+describe('manifest files', () => {
+    let tempDir: string;
+
+    beforeEach(() => {
+        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'alcops-manifest-files-test-'));
+    });
+
+    afterEach(() => {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+    });
+
+    it('createManifest lists only regular files', () => {
+        fs.writeFileSync(path.join(tempDir, 'A.dll'), 'a');
+        fs.mkdirSync(path.join(tempDir, 'sub'));
+
+        expect(createManifest('2.0.0', '18.0.0', 'net8.0', tempDir).files).toEqual(['A.dll']);
+    });
+
+    it('verifyAnalyzerInstallation reports files listed in the manifest that are missing', () => {
+        fs.writeFileSync(path.join(tempDir, 'A.dll'), 'a');
+        fs.writeFileSync(path.join(tempDir, MANIFEST_FILE_NAME), JSON.stringify({ alcopsVersion: '1.0.0', files: ['A.dll', 'B.dll'] }));
+
+        expect(verifyAnalyzerInstallation(tempDir)).toEqual({ isValid: false, missingFiles: ['B.dll'], reason: 'Missing 1 file(s)' });
+
+        fs.writeFileSync(path.join(tempDir, 'B.dll'), 'b');
+        expect(verifyAnalyzerInstallation(tempDir)).toEqual({ isValid: true, missingFiles: [] });
+    });
+
+    it('verifyAnalyzerInstallation is invalid without a manifest', () => {
+        expect(verifyAnalyzerInstallation(tempDir)).toMatchObject({ isValid: false, missingFiles: [] });
     });
 });

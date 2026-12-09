@@ -15,6 +15,12 @@ export const ASIDE_DIR_NAME = '.alcops-old';
 const LEGACY_BACKUP_PREFIX = '.backup-';
 
 /**
+ * Aside folders younger than this are left alone by the cleanup: another VS Code window may
+ * have just created one and still need it to roll back its install.
+ */
+export const ASIDE_MIN_AGE_MS = 15 * 60 * 1000;
+
+/**
  * Result of staging and replacing files
  */
 export interface StagingResult {
@@ -22,6 +28,8 @@ export interface StagingResult {
     replacedCount: number;
     failedFiles: string[];
     reason?: string;
+    /** The `code` of the error that made staging fail (e.g. `EBUSY`), if it had one. */
+    errorCode?: string;
 }
 
 /**
@@ -54,6 +62,11 @@ function isPlainFileName(name: string): boolean {
         && name !== '..'
         && path.basename(name) === name
         && name !== MANIFEST_FILE_NAME;
+}
+
+/** True for an existing regular file (not a directory or a link). */
+function isRegularFile(filePath: string): boolean {
+    return fs.lstatSync(filePath, { throwIfNoEntry: false })?.isFile() ?? false;
 }
 
 /** A new, unused aside folder: `<targetDir>/.alcops-old/<timestamp>[-n]`. */
@@ -120,7 +133,8 @@ export function stageAndReplaceFiles(
     try {
         for (const file of staleFiles) {
             currentFile = file;
-            if (fs.existsSync(path.join(targetDir, file))) {
+            // Only regular files: never move an AL-owned folder aside
+            if (isRegularFile(path.join(targetDir, file))) {
                 moveAside(file);
             }
         }
@@ -145,6 +159,7 @@ export function stageAndReplaceFiles(
             replacedCount: 0,
             failedFiles: [failed],
             reason: `Failed to replace ${failed}: ${formatError(error)}`,
+            errorCode: (error as NodeJS.ErrnoException | undefined)?.code,
         };
     }
 
@@ -191,12 +206,29 @@ function rollback(
     }
 }
 
+export interface CleanupOptions {
+    fsOps?: StagingFsOps;
+    /** Current time in ms; injectable for tests. */
+    now?: number;
+}
+
+/**
+ * Creation time of an aside folder: the leading `<timestamp>` of its name, else its mtime.
+ */
+function asideFolderTime(folder: string): number {
+    const match = /^(\d+)/.exec(path.basename(folder));
+    return match ? Number(match[1]) : fs.statSync(folder).mtimeMs;
+}
+
 /**
  * Best-effort removal of the files moved aside by earlier installs (`.alcops-old/*`) and of the
- * legacy `.backup-*` folders. Folders that are still locked are left for the next start.
- * Never throws.
+ * legacy `.backup-*` folders. Aside folders younger than {@link ASIDE_MIN_AGE_MS} (possibly still
+ * needed by an install in another window) and folders that are still locked are left for a
+ * later start. Never throws.
  */
-export function cleanupAsideFolders(targetDir: string, fsOps: StagingFsOps = defaultFsOps): void {
+export function cleanupAsideFolders(targetDir: string, opts: CleanupOptions = {}): void {
+    const fsOps = opts.fsOps ?? defaultFsOps;
+    const now = opts.now ?? Date.now();
     const tryRemove = (folder: string): boolean => {
         try {
             fsOps.rmSync(folder, { recursive: true, force: true });
@@ -219,7 +251,19 @@ export function cleanupAsideFolders(targetDir: string, fsOps: StagingFsOps = def
             return;
         }
         for (const entry of fs.readdirSync(asideRoot)) {
-            if (tryRemove(path.join(asideRoot, entry))) {
+            const folder = path.join(asideRoot, entry);
+            let created: number;
+            try {
+                created = asideFolderTime(folder);
+            } catch (error) {
+                log.debug(`Could not read ${ASIDE_DIR_NAME}/${entry}: ${formatError(error)}`);
+                continue;
+            }
+            if (now - created < ASIDE_MIN_AGE_MS) {
+                log.debug(`Keeping recent ${ASIDE_DIR_NAME}/${entry} until a later start.`);
+                continue;
+            }
+            if (tryRemove(folder)) {
                 log.info(`Removed replaced analyzer files ${ASIDE_DIR_NAME}/${entry}`);
             }
         }

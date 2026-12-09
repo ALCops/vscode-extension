@@ -9,7 +9,7 @@ import * as vscode from 'vscode';
 import { compare, prerelease, valid } from 'semver';
 import { getTargetFrameworkFromAssembly } from './dotnet-parser.js';
 import { readManifest, writeManifest, createManifest } from './manifest-manager.js';
-import { stageAndReplaceFiles, cleanupAsideFolders } from './file-staging.js';
+import { stageAndReplaceFiles, cleanupAsideFolders, type StagingResult } from './file-staging.js';
 import { getALExtension, type ExtensionPackageJson } from './al-extension-handler.js';
 import { resolveAnalyzersDir, getAnalyzersDirCandidates, CODE_ANALYSIS_DLL } from './analyzers-layout.js';
 import { formatError } from './utils.js';
@@ -44,44 +44,6 @@ class InstallationMutex {
 }
 
 const installationMutex = new InstallationMutex();
-
-/**
- * Result of verifying analyzer installation
- */
-export interface VerificationResult {
-    isValid: boolean;
-    missingFiles: string[];
-    reason?: string;
-}
-
-/**
- * Verify if the analyzer installation at the target path is valid and complete
- */
-export function verifyAnalyzerInstallation(targetPath: string): VerificationResult {
-    try {
-        const manifest = readManifest(targetPath);
-
-        if (!manifest) {
-            return {
-                isValid: false,
-                missingFiles: [],
-                reason: 'No manifest file found',
-            };
-        }
-
-        const missingFiles = manifest.files.filter(
-            (file: string) => !fs.existsSync(path.join(targetPath, file))
-        );
-
-        if (missingFiles.length > 0) {
-            return { isValid: false, missingFiles, reason: `Missing ${missingFiles.length} file(s)` };
-        }
-
-        return { isValid: true, missingFiles: [] };
-    } catch (error) {
-        return { isValid: false, missingFiles: [], reason: `Verification error: ${formatError(error)}` };
-    }
-}
 
 /**
  * Query the latest version from NuGet based on the specified release channel
@@ -300,7 +262,7 @@ async function downloadALCopsAnalyzersInternal(version: string): Promise<Install
         // Rename the old files aside, copy the new ones in, roll back on failure
         const stagingResult = stageAndReplaceFiles(sourceLibPath, targetPath, { staleFiles });
         if (!stagingResult.success) {
-            throw new Error(stagingResult.reason ?? 'Failed to stage and replace files');
+            throw new Error(formatStagingError(stagingResult));
         }
 
         // Update metadata. The new manifest has no (legacy) pending update fields.
@@ -319,6 +281,19 @@ async function downloadALCopsAnalyzersInternal(version: string): Promise<Install
             }
         }
     }
+}
+
+const LOCK_ERROR_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+
+/**
+ * The error message for failed staging, with a hint when a file was in use. Exported for unit tests.
+ */
+export function formatStagingError(result: StagingResult): string {
+    const message = result.reason ?? 'Failed to stage and replace files';
+    if (result.errorCode && LOCK_ERROR_CODES.has(result.errorCode)) {
+        return `${message}. A file is in use by another process. Reload the window (and other windows with an AL project) and try again.`;
+    }
+    return message;
 }
 
 /**

@@ -13,7 +13,7 @@ vi.mock('../src/logger.js', () => ({
     log: mocks.log,
 }));
 
-import { stageAndReplaceFiles, cleanupAsideFolders, ASIDE_DIR_NAME, type StagingFsOps } from '../src/file-staging.js';
+import { stageAndReplaceFiles, cleanupAsideFolders, ASIDE_DIR_NAME, ASIDE_MIN_AGE_MS, type StagingFsOps } from '../src/file-staging.js';
 
 const realFsOps: StagingFsOps = {
     renameSync: (a, b) => fs.renameSync(a, b),
@@ -134,6 +134,26 @@ describe('file staging', () => {
             expect(fs.readdirSync(path.join(targetDir, ASIDE_DIR_NAME, aside))).toEqual(['A.dll']);
         });
 
+        it('never moves a stale entry aside that is not a regular file', () => {
+            fs.mkdirSync(path.join(targetDir, 'Owned'));
+            write(path.join(targetDir, 'Owned'), { 'x.txt': 'AL' });
+            write(sourceDir, { 'A.dll': 'new A' });
+
+            const result = stageAndReplaceFiles(sourceDir, targetDir, { staleFiles: ['Owned'] });
+
+            expect(result.success).toBe(true);
+            expect(snapshot(targetDir)).toEqual({ 'A.dll': 'new A', 'Owned/x.txt': 'AL' });
+        });
+
+        it('reports the error code of the failure', () => {
+            write(targetDir, { 'A.dll': 'old A' });
+            write(sourceDir, { 'A.dll': 'new A' });
+
+            const result = stageAndReplaceFiles(sourceDir, targetDir, { fsOps: failingFsOps('renameSync', 'A.dll', 'EBUSY') });
+
+            expect(result.errorCode).toBe('EBUSY');
+        });
+
         it('uses a new aside folder when the timestamp folder already exists', () => {
             vi.spyOn(Date, 'now').mockReturnValue(1234);
             try {
@@ -228,25 +248,50 @@ describe('file staging', () => {
             return folder;
         }
 
-        it('removes the aside folders, the legacy backups and the empty root', () => {
-            makeFolder(`${ASIDE_DIR_NAME}/1`);
-            makeFolder(`${ASIDE_DIR_NAME}/2`);
+        const NOW = 1_800_000_000_000;
+        const old = String(NOW - ASIDE_MIN_AGE_MS);
+        const recent = String(NOW - ASIDE_MIN_AGE_MS + 1);
+
+        it('removes old aside folders, the legacy backups and the empty root', () => {
+            makeFolder(`${ASIDE_DIR_NAME}/${old}`);
+            makeFolder(`${ASIDE_DIR_NAME}/${old}-1`);
             makeFolder('.backup-123');
             write(targetDir, { 'A.dll': 'current' });
 
-            cleanupAsideFolders(targetDir);
+            cleanupAsideFolders(targetDir, { now: NOW });
 
             expect(snapshot(targetDir)).toEqual({ 'A.dll': 'current' });
             expect(fs.readdirSync(targetDir)).toEqual(['A.dll']);
         });
 
+        it('keeps a recent aside folder that another window may still need for its rollback', () => {
+            makeFolder(`${ASIDE_DIR_NAME}/${recent}`);
+            makeFolder(`${ASIDE_DIR_NAME}/${old}`);
+            makeFolder('.backup-999');
+
+            cleanupAsideFolders(targetDir, { now: NOW });
+
+            expect(asideDirs()).toEqual([recent]);
+            expect(fs.existsSync(path.join(targetDir, '.backup-999'))).toBe(false);
+        });
+
+        it('falls back to the mtime for a folder name without a timestamp', () => {
+            makeFolder(`${ASIDE_DIR_NAME}/manual`);
+
+            cleanupAsideFolders(targetDir, { now: Date.now() });
+            expect(asideDirs()).toEqual(['manual']);
+
+            cleanupAsideFolders(targetDir, { now: Date.now() + ASIDE_MIN_AGE_MS + 1000 });
+            expect(asideDirs()).toEqual([]);
+        });
+
         it('leaves a folder that cannot be removed for the next start', () => {
-            makeFolder(`${ASIDE_DIR_NAME}/locked`);
-            makeFolder(`${ASIDE_DIR_NAME}/free`);
+            makeFolder(`${ASIDE_DIR_NAME}/${old}`);
+            makeFolder(`${ASIDE_DIR_NAME}/${old}-1`);
 
-            cleanupAsideFolders(targetDir, failingFsOps('rmSync', 'locked', 'EPERM'));
+            cleanupAsideFolders(targetDir, { now: NOW, fsOps: failingFsOps('rmSync', old, 'EPERM') });
 
-            expect(asideDirs()).toEqual(['locked']);
+            expect(asideDirs()).toEqual([old]);
             expect(mocks.log.debug).toHaveBeenCalled();
         });
 

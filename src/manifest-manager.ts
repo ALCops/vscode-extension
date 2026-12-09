@@ -58,7 +58,40 @@ export function readManifest(targetPath: string): ALCopsManifest | null {
 }
 
 /**
- * Create a manifest from downloaded files
+ * Result of verifying analyzer installation
+ */
+export interface VerificationResult {
+    isValid: boolean;
+    missingFiles: string[];
+    reason?: string;
+}
+
+/**
+ * Verify that every file listed in the manifest exists in the analyzers folder
+ */
+export function verifyAnalyzerInstallation(targetPath: string): VerificationResult {
+    try {
+        const manifest = readManifest(targetPath);
+
+        if (!manifest) {
+            return { isValid: false, missingFiles: [], reason: 'No manifest file found' };
+        }
+
+        const files = Array.isArray(manifest.files) ? manifest.files : [];
+        const missingFiles = files.filter(file => !fs.existsSync(path.join(targetPath, file)));
+
+        if (missingFiles.length > 0) {
+            return { isValid: false, missingFiles, reason: `Missing ${missingFiles.length} file(s)` };
+        }
+
+        return { isValid: true, missingFiles: [] };
+    } catch (error) {
+        return { isValid: false, missingFiles: [], reason: `Verification error: ${formatError(error)}` };
+    }
+}
+
+/**
+ * Create a manifest from downloaded files (regular files only)
  */
 export function createManifest(
     alcopsVersion: string,
@@ -66,7 +99,9 @@ export function createManifest(
     targetFramework: string,
     sourceLibPath: string
 ): ALCopsManifest {
-    const files = fs.readdirSync(sourceLibPath);
+    const files = fs.readdirSync(sourceLibPath, { withFileTypes: true })
+        .filter(entry => entry.isFile())
+        .map(entry => entry.name);
 
     return {
         alcopsVersion,
