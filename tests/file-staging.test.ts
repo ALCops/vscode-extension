@@ -199,6 +199,41 @@ describe('file staging', () => {
             expect(snapshot(targetDir)).toEqual(before);
         });
 
+        it('runs the commit step after all copies', () => {
+            write(targetDir, { 'A.dll': 'old A' });
+            write(sourceDir, { 'A.dll': 'new A', 'B.dll': 'new B' });
+            let seen: Record<string, string> = {};
+
+            const result = stageAndReplaceFiles(sourceDir, targetDir, {
+                commit: () => { seen = snapshot(targetDir); },
+            });
+
+            expect(result.success).toBe(true);
+            expect(seen['A.dll']).toBe('new A');
+            expect(seen['B.dll']).toBe('new B');
+        });
+
+        it('restores the exact old state when the commit step (manifest write) throws', () => {
+            write(targetDir, { 'A.dll': 'old A', 'Stale.dll': 'old stale', '.alcops-manifest.json': '{"alcopsVersion":"1.0.0"}' });
+            write(sourceDir, { 'A.dll': 'new A', 'B.dll': 'new B' });
+            const before = snapshot(targetDir);
+
+            const result = stageAndReplaceFiles(sourceDir, targetDir, {
+                staleFiles: ['Stale.dll'],
+                commit: () => { throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' }); },
+            });
+
+            expect(result).toEqual({
+                success: false,
+                replacedCount: 0,
+                failedFiles: [],
+                reason: 'ENOSPC: no space left on device',
+                errorCode: 'ENOSPC',
+            });
+            expect(snapshot(targetDir)).toEqual(before);
+            expect(asideDirs()).toEqual([]);
+        });
+
         it('logs a failing rollback step and still runs the rest', () => {
             write(targetDir, { 'A.dll': 'old A', 'C.dll': 'old C' });
             write(sourceDir, { 'A.dll': 'new A', 'B.dll': 'new B', 'C.dll': 'new C' });

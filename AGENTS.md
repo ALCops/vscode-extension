@@ -40,8 +40,8 @@ Run in VS Code: press F5 to launch the Extension Development Host.
 3. Read `Microsoft.Dynamics.Nav.CodeAnalysis.dll` to determine the target .NET framework (e.g., net8.0, netstandard2.1) using `Buffer.indexOf()` to scan for the `TargetFrameworkAttribute` metadata string in the binary (no PE parsing, no .NET runtime required)
 4. Match the correct `lib/` subfolder from the NuGet package, with fallback logic: net* targets fall back through lower minor versions then netstandard2.1; netstandard targets accept a higher minor version of the same major (e.g., netstandard2.1 satisfies netstandard2.0)
 5. Stage the files with rename-aside (`file-staging.ts`, see [Locked File Handling](#locked-file-handling)): every existing target file, and every regular file of the previous manifest that the new package no longer ships, is renamed into `<analyzersDir>/.alcops-old/<timestamp>/`, then the new file is copied in. Any failure rolls back to the exact previous state (new files deleted, moved files renamed back) and throws; on `EPERM`/`EBUSY`/`EACCES` the message adds a hint to reload the window (`formatStagingError`).
-6. Write `.alcops-manifest.json` with version, AL extension version, framework, and file list (regular files only, no pending fields)
-7. `cleanupAsideFolders()` removes aside folders that are old enough and no longer locked (normally not the one just created); return `{ kind: 'installed', version, reloadRequired: alExtension.isActive }`
+6. As the `commit` step of staging, write `.alcops-manifest.json` (temp file + rename) with version, AL extension version, framework, and file list (regular files only, no pending fields). If that write fails, the files are rolled back too, so the files and the manifest never disagree.
+7. `cleanupAsideFolders()` only sweeps aside folders older than the age threshold that are no longer locked, and legacy `.backup-*` folders; the folder this install just created normally stays until a later start. Return `{ kind: 'installed', version, reloadRequired: alExtension.isActive }`
 
 ### Update Settings (`settings.ts`)
 

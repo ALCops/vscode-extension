@@ -9,7 +9,7 @@ vi.mock('../src/logger.js', () => ({
     log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
-import { getLegacyPendingUpdate, clearLegacyPendingUpdate, verifyAnalyzerInstallation, createManifest, MANIFEST_FILE_NAME } from '../src/manifest-manager.js';
+import { getLegacyPendingUpdate, clearLegacyPendingUpdate, verifyAnalyzerInstallation, createManifest, writeManifest, readManifest, MANIFEST_FILE_NAME } from '../src/manifest-manager.js';
 
 describe('legacy pending update', () => {
     let tempDir: string;
@@ -116,5 +116,37 @@ describe('manifest files', () => {
 
     it('verifyAnalyzerInstallation is invalid without a manifest', () => {
         expect(verifyAnalyzerInstallation(tempDir)).toMatchObject({ isValid: false, missingFiles: [] });
+    });
+});
+
+describe('writeManifest', () => {
+    let tempDir: string;
+
+    beforeEach(() => {
+        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'alcops-manifest-write-test-'));
+    });
+
+    afterEach(() => {
+        fs.rmSync(tempDir, { recursive: true, force: true });
+    });
+
+    const manifest = { alcopsVersion: '2.0.0', alExtensionVersion: '18.0.0', downloadedAt: 'now', targetFramework: 'net8.0', files: ['A.dll'] };
+
+    it('replaces the manifest without leaving a temp file', () => {
+        fs.writeFileSync(path.join(tempDir, MANIFEST_FILE_NAME), '{"alcopsVersion":"1.0.0"}');
+
+        writeManifest(tempDir, manifest);
+
+        expect(readManifest(tempDir)).toEqual(manifest);
+        expect(fs.readdirSync(tempDir)).toEqual([MANIFEST_FILE_NAME]);
+    });
+
+    it('throws and keeps the old manifest when the write fails', () => {
+        fs.writeFileSync(path.join(tempDir, MANIFEST_FILE_NAME), '{"alcopsVersion":"1.0.0"}');
+        // A directory where the temp file should go makes the write fail
+        fs.mkdirSync(path.join(tempDir, `${MANIFEST_FILE_NAME}.tmp`));
+
+        expect(() => writeManifest(tempDir, manifest)).toThrow(/^Failed to write manifest file: /);
+        expect(readManifest(tempDir)?.alcopsVersion).toBe('1.0.0');
     });
 });

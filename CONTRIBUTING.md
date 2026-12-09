@@ -145,12 +145,12 @@ sequenceDiagram
     DL->>DL: getTargetFramework (Buffer.indexOf scan)
     DL->>DL: findMatchingLibFolder (net8.0, netstandard2.1, ...)
     DL->>ST: stageAndReplaceFiles (rename old files into .alcops-old, copy new ones)
-    alt Staging failed
+    ST->>MF: commit: writeManifest
+    alt Copy or manifest write failed
         ST->>FS: Roll back (delete new files, rename old ones back)
         DL-->>AU: throw Error
     else Staged
-        DL->>MF: writeManifest
-        DL->>ST: cleanupAsideFolders
+        DL->>ST: cleanupAsideFolders (older aside folders only)
         DL-->>AU: installed (reloadRequired = AL extension active)
         AU->>AU: Reload Window prompt (or success toast)
     end
@@ -160,8 +160,8 @@ sequenceDiagram
 ### Key Design Decisions
 
 - **InstallationMutex:** All downloads go through a single mutex in `downloader.ts`. This prevents race conditions when multiple triggers (startup check, manual command, background timer) try to install simultaneously.
-- **Rename-aside staging with rollback:** `file-staging.ts` renames each existing DLL into `.alcops-old/<timestamp>/` before copying the new one in. On any failure it deletes the new files and renames the old ones back, so the analyzers folder is never left half-updated.
-- **Locked file handling:** On Windows, the AL Language server keeps analyzer DLLs memory-mapped while active: they cannot be overwritten or deleted, but they can be renamed. So installs work while AL is running, and a non-modal "Reload Window" prompt activates the new version (other windows with an AL project need a reload too). `.alcops-old` folders older than 15 minutes are removed at startup once nothing has them loaded. A `pendingUpdate` left in the manifest by older versions is installed once at startup and then removed.
+- **Rename-aside staging with rollback:** `file-staging.ts` renames each existing DLL into `.alcops-old/<timestamp>/` before copying the new one in. On any failure, including the manifest write that runs as its last step, it deletes the new files and renames the old ones back, so the analyzers folder is never left half-updated.
+- **Locked file handling:** On Windows, the AL Language server keeps analyzer DLLs memory-mapped while active: they cannot be overwritten or deleted, but they can be renamed. So installs work while AL is running, and a non-modal "Reload Window" prompt activates the new version (other windows with an AL project need a reload too). `.alcops-old` folders older than 15 minutes are removed at startup (and after later installs) once nothing has them loaded. A `pendingUpdate` left in the manifest by older versions is installed once at startup and then removed.
 - **Target framework detection:** Rather than hardcoding which .NET TFM to use, `dotnet-parser.ts` scans `Microsoft.Dynamics.Nav.CodeAnalysis.dll` for the `TargetFrameworkAttribute` metadata string with `Buffer.indexOf()` (no PE parsing, no .NET runtime) to determine the correct `lib/` subfolder from the NuGet package.
 - **Zero-dependency zip extraction:** Uses `fflate` (pure JS, zero transitive dependencies) instead of `unzipper` to avoid bundling issues with optional AWS SDK requires.
 

@@ -24,16 +24,24 @@ export interface ALCopsManifest {
 export const MANIFEST_FILE_NAME = '.alcops-manifest.json';
 
 /**
- * Write the manifest file to the Analyzers folder
+ * Write the manifest file to the Analyzers folder. Writes a temp file and renames it over the
+ * manifest, so a failed write (e.g. a full disk) leaves the previous manifest intact.
  */
 export function writeManifest(
     targetPath: string,
     manifest: ALCopsManifest
 ): void {
+    const manifestPath = path.join(targetPath, MANIFEST_FILE_NAME);
+    const tempPath = `${manifestPath}.tmp`;
     try {
-        const manifestPath = path.join(targetPath, MANIFEST_FILE_NAME);
-        fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+        fs.writeFileSync(tempPath, JSON.stringify(manifest, null, 2));
+        fs.renameSync(tempPath, manifestPath);
     } catch (error) {
+        try {
+            fs.rmSync(tempPath, { force: true });
+        } catch {
+            // Best effort; the original error matters
+        }
         throw new Error(`Failed to write manifest file: ${formatError(error)}`);
     }
 }

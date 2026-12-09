@@ -52,6 +52,11 @@ const defaultFsOps: StagingFsOps = {
 export interface StagingOptions {
     /** Files of the previous install that the new package no longer contains; they are moved aside too. */
     staleFiles?: string[];
+    /**
+     * Runs after all files are in place, e.g. to write the manifest. If it throws, the files are
+     * rolled back and staging fails with that error.
+     */
+    commit?: () => void;
     fsOps?: StagingFsOps;
 }
 
@@ -87,8 +92,8 @@ function createAsideDir(targetDir: string): string {
  * file is copied in. That works even while the AL Language server has the old DLL loaded
  * (a mapped file can be renamed, not overwritten). Stale files are moved aside as well.
  *
- * On any failure the folder is rolled back to its exact previous state: every new file is
- * deleted and every moved file is renamed back. A failed rollback step is logged and the rest
+ * On any failure, including a throwing `commit` callback, the folder is rolled back to its exact
+ * previous state: every new file is deleted and every moved file is renamed back. A failed rollback step is logged and the rest
  * still runs.
  */
 export function stageAndReplaceFiles(
@@ -112,6 +117,11 @@ export function stageAndReplaceFiles(
     }
 
     if (sourceFiles.length === 0) {
+        try {
+            opts.commit?.();
+        } catch (error) {
+            return { success: false, replacedCount: 0, failedFiles: [], reason: formatError(error) };
+        }
         return { success: true, replacedCount: 0, failedFiles: [] };
     }
 
@@ -149,18 +159,27 @@ export function stageAndReplaceFiles(
             written.push(file);
             fsOps.copyFileSync(path.join(sourceDir, file), targetFile);
         }
+
+        currentFile = undefined;
+        opts.commit?.();
     } catch (error) {
-        const failed = currentFile ?? '(unknown)';
-        log.error(`Failed to replace file ${failed}:`, error);
+        const errorCode = (error as NodeJS.ErrnoException | undefined)?.code;
+        if (currentFile === undefined) {
+            log.error('Failed to complete the installation after copying the files:', error);
+        } else {
+            log.error(`Failed to replace file ${currentFile}:`, error);
+        }
         log.warn('Rolling back the analyzer files...');
         rollback(targetDir, asideDir, written, movedAside, fsOps);
-        return {
-            success: false,
-            replacedCount: 0,
-            failedFiles: [failed],
-            reason: `Failed to replace ${failed}: ${formatError(error)}`,
-            errorCode: (error as NodeJS.ErrnoException | undefined)?.code,
-        };
+        return currentFile === undefined
+            ? { success: false, replacedCount: 0, failedFiles: [], reason: formatError(error), errorCode }
+            : {
+                success: false,
+                replacedCount: 0,
+                failedFiles: [currentFile],
+                reason: `Failed to replace ${currentFile}: ${formatError(error)}`,
+                errorCode,
+            };
     }
 
     return { success: true, replacedCount: sourceFiles.length, failedFiles: [] };

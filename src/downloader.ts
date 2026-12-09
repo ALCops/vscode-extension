@@ -259,17 +259,21 @@ async function downloadALCopsAnalyzersInternal(version: string): Promise<Install
         const newFiles = fs.readdirSync(sourceLibPath);
         const staleFiles = Array.isArray(previousFiles) ? previousFiles.filter(file => !newFiles.includes(file)) : [];
 
-        // Rename the old files aside, copy the new ones in, roll back on failure
-        const stagingResult = stageAndReplaceFiles(sourceLibPath, targetPath, { staleFiles });
+        // The new manifest has no (legacy) pending update fields
+        const manifest = createManifest(version, (alExtension.packageJSON as ExtensionPackageJson).version, targetFramework, sourceLibPath);
+
+        // Rename the old files aside, copy the new ones in, then write the manifest.
+        // Any failure, including the manifest write, rolls the files back.
+        const stagingResult = stageAndReplaceFiles(sourceLibPath, targetPath, {
+            staleFiles,
+            commit: () => writeManifest(targetPath, manifest),
+        });
         if (!stagingResult.success) {
             throw new Error(formatStagingError(stagingResult));
         }
 
-        // Update metadata. The new manifest has no (legacy) pending update fields.
-        const manifest = createManifest(version, (alExtension.packageJSON as ExtensionPackageJson).version, targetFramework, sourceLibPath);
-        writeManifest(targetPath, manifest);
-
-        // Removes the files moved aside now if nothing has them loaded; locked ones wait for the next start
+        // Only sweeps aside folders older than the age threshold and legacy `.backup-*` folders;
+        // the folder this install just created normally stays until a later start
         cleanupAsideFolders(targetPath);
         return { kind: 'installed', version, reloadRequired: alExtension.isActive };
     } finally {
