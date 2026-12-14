@@ -323,9 +323,9 @@ export function resolveMcpSettings(raw: RawMcpSettings): McpSettings {
 }
 
 /**
- * The effective MCP server settings (`alcops.mcp.*`). `serverPath` and `devToolsPath` are read
- * from the user (Global) scope only: a workspace's `.vscode/settings.json` must not choose the
- * executable or the DLLs that get loaded.
+ * The effective MCP server settings (`alcops.mcp.*`). `serverPath`, `devToolsPath` and
+ * `additionalArgs` are read from the user (Global) scope only: a workspace's
+ * `.vscode/settings.json` must not choose the executable, the DLLs or the arguments.
  */
 export function getMcpSettings(): McpSettings {
     const config = vscode.workspace.getConfiguration('alcops');
@@ -334,6 +334,6 @@ export function getMcpSettings(): McpSettings {
         serverPath: readGlobal(config, 'mcp.serverPath'),
         devToolsPath: readGlobal(config, 'mcp.devToolsPath'),
         proxyAlmcp: config.get<unknown>('mcp.proxyAlmcp'),
-        additionalArgs: config.get<unknown>('mcp.additionalArgs'),
+        additionalArgs: readGlobal(config, 'mcp.additionalArgs'),
     });
 }

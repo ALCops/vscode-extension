@@ -191,7 +191,7 @@
         },
         "alcops.mcp.additionalArgs": {
           "type": "array",
-          "scope": "window",
+          "scope": "machine",
           "items": {
             "type": "string"
           },

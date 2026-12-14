@@ -407,10 +407,17 @@ describe('getMcpSettings', () => {
         expect(settings.devToolsPath).toBe('/opt/devtools');
     });
 
-    it('reads the other keys with the normal scope rules', () => {
-        mocks.config['mcp.proxyAlmcp'] = { globalValue: true, workspaceValue: false };
-        mocks.config['mcp.additionalArgs'] = { workspaceValue: ['--verbose'] };
+    it('ignores workspace values of additionalArgs', () => {
+        mocks.config['mcp.additionalArgs'] = { globalValue: ['--verbose'], workspaceValue: ['--devtools-path', './tools'] };
 
-        expect(getMcpSettings()).toMatchObject({ proxyAlmcp: false, additionalArgs: ['--verbose'] });
+        expect(getMcpSettings().additionalArgs).toEqual(['--verbose']);
+        mocks.config['mcp.additionalArgs'] = { workspaceValue: ['--devtools-path', './tools'] };
+        expect(getMcpSettings().additionalArgs).toEqual([]);
+    });
+
+    it('reads proxyAlmcp with the normal scope rules', () => {
+        mocks.config['mcp.proxyAlmcp'] = { globalValue: true, workspaceValue: false };
+
+        expect(getMcpSettings().proxyAlmcp).toBe(false);
     });
 });
