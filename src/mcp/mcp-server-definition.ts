@@ -12,14 +12,14 @@ export const ALMCP_DLL = 'almcp.dll';
 /**
  * Where the MCP server gets the AL development tools (compiler, cops, `almcp`) from:
  * - `setting`: `alcops.mcp.devToolsPath`
- * - `al-extension`: the AL Language extension's analyzers folder (`bin` on AL 18+), which
- *   also holds the ALCops analyzers this extension installed
+ * - `al-extension`: the AL Language extension's analyzers folder (`bin` on AL 18+);
+ *   `analyzersInstalled` tells whether the ALCops analyzers this extension installs are there yet
  * - `server-probe`: nothing passed; the server probes the global .NET tools and downloads
  *   the ALCops analyzers itself
  */
 export type DevToolsSource =
     | { kind: 'setting'; path: string }
-    | { kind: 'al-extension'; path: string }
+    | { kind: 'al-extension'; path: string; analyzersInstalled: boolean }
     | { kind: 'server-probe' };
 
 /** Inputs of {@link resolveDevToolsSource}. */
@@ -27,6 +27,22 @@ export interface ResolveDevToolsOptions {
     settingPath: string | undefined;
     alAnalyzersDir: string | null | undefined;
     fileExists?: (filePath: string) => boolean;
+    /** File names in a folder; [] when it cannot be read. */
+    listDir?: (dir: string) => string[];
+}
+
+/** File names in a folder, or [] when it cannot be read. */
+export function listDirSafe(dir: string): string[] {
+    try {
+        return fs.readdirSync(dir);
+    } catch {
+        return [];
+    }
+}
+
+/** True when the folder holds at least one ALCops analyzer DLL (`ALCops.*.dll`). */
+export function hasAlcopsAnalyzers(dir: string, listDir: (dir: string) => string[] = listDirSafe): boolean {
+    return listDir(dir).some(name => /^ALCops\..+\.dll$/i.test(name));
 }
 
 /**
@@ -35,14 +51,14 @@ export interface ResolveDevToolsOptions {
  * leave it to the server.
  */
 export function resolveDevToolsSource(options: ResolveDevToolsOptions): DevToolsSource {
-    const { settingPath, alAnalyzersDir, fileExists = fs.existsSync } = options;
+    const { settingPath, alAnalyzersDir, fileExists = fs.existsSync, listDir = listDirSafe } = options;
     if (settingPath) {
         return { kind: 'setting', path: settingPath };
     }
     if (alAnalyzersDir
         && fileExists(path.join(alAnalyzersDir, CODE_ANALYSIS_DLL))
         && fileExists(path.join(alAnalyzersDir, ALMCP_DLL))) {
-        return { kind: 'al-extension', path: alAnalyzersDir };
+        return { kind: 'al-extension', path: alAnalyzersDir, analyzersInstalled: hasAlcopsAnalyzers(alAnalyzersDir, listDir) };
     }
     return { kind: 'server-probe' };
 }
@@ -53,7 +69,9 @@ export function describeDevToolsSource(source: DevToolsSource): string {
         case 'setting':
             return `alcops.mcp.devToolsPath (${source.path})`;
         case 'al-extension':
-            return `AL Language extension (${source.path})`;
+            return source.analyzersInstalled
+                ? `AL Language extension (${source.path})`
+                : `AL Language extension (${source.path}), ALCops analyzers provisioned by the server`;
         case 'server-probe':
             return 'detected by the MCP server';
     }
@@ -70,7 +88,10 @@ export function mapChannelToAnalyzersMode(channel: UpdateChannel): AnalyzersMode
 /** Inputs of {@link buildLaunchSpec}. */
 export interface LaunchSpecOptions {
     executable: string;
+    /** Version of the managed tool; undefined for a custom server. */
     version: string | undefined;
+    /** Installed ALCops.Analyzers version (from the manifest), folded into the definition version. */
+    analyzersVersion?: string | null;
     /** File system paths of the workspace folders, in order; at least one. */
     workspaceFolders: readonly string[];
     devTools: DevToolsSource;
@@ -89,12 +110,24 @@ export interface LaunchSpec {
 }
 
 /**
+ * The definition version VS Code compares to offer a tool refresh: the tool version, plus the
+ * installed analyzers version as build metadata (`0.2.0+analyzers.1.4.0`), so an analyzers
+ * install also changes it. `custom+analyzers.<v>` for a custom server; undefined when neither is known.
+ */
+export function buildDefinitionVersion(toolVersion: string | undefined, analyzersVersion: string | null | undefined): string | undefined {
+    if (!analyzersVersion) {
+        return toolVersion;
+    }
+    return `${toolVersion ?? 'custom'}+analyzers.${analyzersVersion}`;
+}
+
+/**
  * Build the command line of the server. Argument order: `--projects` with every workspace
  * folder, the DevTools arguments, `--no-proxy` when the almcp proxy is off, then the user's
  * additional arguments. Paths are passed verbatim: VS Code spawns the server without a shell.
  */
 export function buildLaunchSpec(options: LaunchSpecOptions): LaunchSpec {
-    const { executable, version, workspaceFolders, devTools, channel, proxyAlmcp, additionalArgs } = options;
+    const { executable, version, analyzersVersion, workspaceFolders, devTools, channel, proxyAlmcp, additionalArgs } = options;
     if (workspaceFolders.length === 0) {
         throw new Error('buildLaunchSpec needs at least one workspace folder.');
     }
@@ -105,8 +138,9 @@ export function buildLaunchSpec(options: LaunchSpecOptions): LaunchSpec {
             args.push('--devtools-path', devTools.path);
             break;
         case 'al-extension':
-            // The ALCops analyzers are already installed into this folder: do not provision them again
-            args.push('--devtools-path', devTools.path, '--alcops-analyzers', 'off');
+            // Once the ALCops analyzers are installed into this folder, the server must not provision them again
+            args.push('--devtools-path', devTools.path, '--alcops-analyzers',
+                devTools.analyzersInstalled ? 'off' : mapChannelToAnalyzersMode(channel));
             break;
         case 'server-probe':
             args.push('--alcops-analyzers', mapChannelToAnalyzersMode(channel));
@@ -122,6 +156,6 @@ export function buildLaunchSpec(options: LaunchSpecOptions): LaunchSpec {
         command: executable,
         args,
         cwd: workspaceFolders[0],
-        version,
+        version: buildDefinitionVersion(version, analyzersVersion),
     };
 }

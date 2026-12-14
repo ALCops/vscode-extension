@@ -11,6 +11,9 @@ const mocks = vi.hoisted(() => ({
     folderListeners: [] as Array<() => void>,
     workspaceFolders: undefined as Array<{ uri: { fsPath: string } }> | undefined,
     findFiles: vi.fn(),
+    readFile: vi.fn(),
+    watcherListeners: { create: [], change: [], delete: [] } as Record<'create' | 'change' | 'delete', Array<() => void>>,
+    watcherDisposed: false,
     registerProvider: vi.fn(),
     /** `vscode.lm`; set to undefined to simulate a host without the MCP API. */
     lm: undefined as unknown,
@@ -83,6 +86,19 @@ vi.mock('vscode', () => {
                 return mocks.workspaceFolders;
             },
             findFiles: mocks.findFiles,
+            fs: { readFile: mocks.readFile },
+            createFileSystemWatcher: () => {
+                const on = (kind: 'create' | 'change' | 'delete') => (listener: () => void) => {
+                    mocks.watcherListeners[kind].push(listener);
+                    return { dispose: () => { mocks.watcherListeners[kind] = mocks.watcherListeners[kind].filter(l => l !== listener); } };
+                };
+                return {
+                    onDidCreate: on('create'),
+                    onDidChange: on('change'),
+                    onDidDelete: on('delete'),
+                    dispose: () => { mocks.watcherDisposed = true; },
+                };
+            },
         },
     };
 });
@@ -114,6 +130,8 @@ const STORAGE = path.join('storage', 'arthurvdv.alcops');
 const TOOL_PATH = path.join(STORAGE, 'mcp-tools');
 const EXE = path.join(TOOL_PATH, 'alcops-mcp.exe');
 const AL_BIN = path.join('ext', 'al', 'bin');
+const AL_APP_JSON = JSON.stringify({ id: 'a1', name: 'App', publisher: 'Contoso', version: '1.0.0.0', runtime: '16.0' });
+const EXPO_APP_JSON = JSON.stringify({ expo: { name: 'app', slug: 'app', version: '1.0.0' } });
 const token = { isCancellationRequested: false, onCancellationRequested: vi.fn() } as unknown as vscode.CancellationToken;
 
 interface ProvidedDefinition {
@@ -160,6 +178,8 @@ describe('McpServerManager', () => {
         readInstalledTool: ReturnType<typeof vi.fn<McpServerManagerDeps['readInstalledTool']>>;
         queryLatestVersion: ReturnType<typeof vi.fn<McpServerManagerDeps['queryLatestVersion']>>;
         fileExists: ReturnType<typeof vi.fn<McpServerManagerDeps['fileExists']>>;
+        listDir: ReturnType<typeof vi.fn<McpServerManagerDeps['listDir']>>;
+        sleep: ReturnType<typeof vi.fn<McpServerManagerDeps['sleep']>>;
     };
     let versionManager: VersionManager;
     let context: vscode.ExtensionContext;
@@ -177,6 +197,9 @@ describe('McpServerManager', () => {
         mocks.folderListeners = [];
         mocks.workspaceFolders = [{ uri: { fsPath: '/src/app' } }];
         mocks.findFiles.mockResolvedValue([{ fsPath: '/src/app/app.json' }]);
+        mocks.readFile.mockResolvedValue(Buffer.from(AL_APP_JSON));
+        mocks.watcherListeners = { create: [], change: [], delete: [] };
+        mocks.watcherDisposed = false;
         mocks.registerProvider.mockReturnValue({ dispose: vi.fn() });
         mocks.lm = { registerMcpServerDefinitionProvider: mocks.registerProvider };
         mocks.showWarningMessage.mockResolvedValue(undefined);
@@ -199,6 +222,8 @@ describe('McpServerManager', () => {
             readInstalledTool: vi.fn<McpServerManagerDeps['readInstalledTool']>().mockImplementation(() => installed),
             queryLatestVersion: vi.fn<McpServerManagerDeps['queryLatestVersion']>().mockResolvedValue('0.2.0'),
             fileExists: vi.fn<McpServerManagerDeps['fileExists']>().mockImplementation(p => existingFiles.has(p)),
+            listDir: vi.fn<McpServerManagerDeps['listDir']>().mockImplementation(dir => (dir === AL_BIN ? ['ALCops.Common.dll', 'almcp.dll'] : [])),
+            sleep: vi.fn<McpServerManagerDeps['sleep']>().mockResolvedValue(undefined),
         };
 
         context = {
@@ -235,7 +260,7 @@ describe('McpServerManager', () => {
                 version: '0.2.0',
                 cwd: { fsPath: '/src/app' },
             });
-            expect(mocks.findFiles).toHaveBeenCalledWith('**/app.json', '**/node_modules/**', 1, token);
+            expect(mocks.findFiles).toHaveBeenCalledWith('**/app.json', '**/node_modules/**', 5, token);
         });
 
         it('passes all workspace folders and the settings', async () => {
@@ -249,6 +274,22 @@ describe('McpServerManager', () => {
 
             expect(definition.args).toEqual(['--projects', '/src/a;/src/b', '--alcops-analyzers', 'prerelease', '--no-proxy', '--verbose']);
             expect(definition.cwd).toEqual({ fsPath: '/src/a', scheme: 'file' });
+        });
+
+        it('lets the server provision the analyzers until they are installed in the AL extension', async () => {
+            deps.listDir.mockReturnValue(['almcp.dll']);
+
+            const [definition] = await provider().provideMcpServerDefinitions(token);
+
+            expect(definition.args).toEqual(['--projects', '/src/app', '--devtools-path', AL_BIN, '--alcops-analyzers', 'latest']);
+        });
+
+        it('includes the installed analyzers version in the definition version', async () => {
+            vi.spyOn(versionManager, 'getInstalledALCopsVersionFromManifest').mockReturnValue('1.4.0');
+
+            const [definition] = await provider().provideMcpServerDefinitions(token);
+
+            expect(definition.version).toBe('0.2.0+analyzers.1.4.0');
         });
 
         it('logs the definition only when it changes', async () => {
@@ -364,7 +405,7 @@ describe('McpServerManager', () => {
 
             await manager.performStartupChecks();
 
-            expect(mocks.findFiles).toHaveBeenCalledWith('**/app.json', '**/node_modules/**', 1, undefined);
+            expect(mocks.findFiles).toHaveBeenCalledWith('**/app.json', '**/node_modules/**', 5, undefined);
             expect(deps.detectSdk).not.toHaveBeenCalled();
             expect(deps.installTool).not.toHaveBeenCalled();
             expect(mocks.showWarningMessage).not.toHaveBeenCalled();
@@ -406,8 +447,66 @@ describe('McpServerManager', () => {
             expect(deps.queryLatestVersion).toHaveBeenCalledWith('stable', 'ALCops.Mcp');
             expect(deps.installTool).toHaveBeenCalledWith({ version: '0.3.0', toolPath: TOOL_PATH });
             expect(mocks.showInformationMessage).not.toHaveBeenCalled();
-            expect(mocks.showTimedMessage).toHaveBeenCalledWith('ALCops MCP server v0.3.0 installed.');
+            // A background install only logs
+            expect(mocks.showTimedMessage).not.toHaveBeenCalled();
+            expect(deps.sleep).toHaveBeenCalledTimes(1);
+            expect(deps.sleep.mock.calls[0][0]).toBeLessThanOrEqual(3000);
             expect(changes).toBeGreaterThan(0);
+        });
+
+        it('does not install when another window installed it during the delay', async () => {
+            installed = null;
+            deps.sleep.mockImplementationOnce(() => {
+                installed = { version: '0.2.0', executable: EXE };
+                return Promise.resolve();
+            });
+
+            await manager.performStartupChecks();
+
+            expect(deps.queryLatestVersion).not.toHaveBeenCalled();
+            expect(deps.installTool).not.toHaveBeenCalled();
+        });
+
+        it('ignores an app.json that is not an AL manifest', async () => {
+            mocks.readFile.mockResolvedValue(Buffer.from(EXPO_APP_JSON));
+
+            await manager.performStartupChecks();
+
+            expect(deps.detectSdk).not.toHaveBeenCalled();
+            expect(await provider().provideMcpServerDefinitions(token)).toEqual([]);
+        });
+
+        it('finds the AL manifest among several app.json files', async () => {
+            mocks.findFiles.mockResolvedValue([{ fsPath: '/src/mobile/app.json' }, { fsPath: '/src/broken/app.json' }, { fsPath: '/src/al/app.json' }]);
+            mocks.readFile
+                .mockResolvedValueOnce(Buffer.from(EXPO_APP_JSON))
+                .mockRejectedValueOnce(new Error('EACCES'))
+                .mockResolvedValueOnce(Buffer.from(AL_APP_JSON));
+
+            await manager.performStartupChecks();
+
+            expect(deps.detectSdk).toHaveBeenCalledTimes(1);
+        });
+
+        it('runs the skipped checks when an app.json is created', async () => {
+            installed = null;
+            mocks.findFiles.mockResolvedValue([]);
+            await manager.performStartupChecks();
+            expect(deps.detectSdk).not.toHaveBeenCalled();
+
+            mocks.findFiles.mockResolvedValue([{ fsPath: '/src/app/app.json' }]);
+            mocks.watcherListeners.create.forEach(l => l());
+
+            await vi.waitFor(() => expect(deps.installTool).toHaveBeenCalled());
+            expect(changes).toBeGreaterThan(0);
+        });
+
+        it('an app.json change or delete refreshes the definition', () => {
+            mocks.watcherListeners.change.forEach(l => l());
+            mocks.watcherListeners.delete.forEach(l => l());
+
+            expect(changes).toBe(2);
+            expect(deps.detectSdk).not.toHaveBeenCalled();
         });
 
         it('does not install when the tool is present', async () => {
@@ -690,6 +789,31 @@ describe('McpServerManager', () => {
             expect(mocks.showInformationMessage).not.toHaveBeenCalled();
         });
 
+        it('automatic: does nothing in a window without an AL project', async () => {
+            mocks.findFiles.mockResolvedValue([]);
+            mocks.config['updates.mode'] = 'auto';
+
+            await manager.checkForUpdates({ periodic: true, manual: false });
+
+            expect(deps.queryLatestVersion).not.toHaveBeenCalled();
+            expect(deps.installTool).not.toHaveBeenCalled();
+        });
+
+        it('manual: still checks in a window without an AL project', async () => {
+            mocks.findFiles.mockResolvedValue([]);
+
+            await manager.checkForUpdates({ periodic: false, manual: true });
+
+            expect(mocks.showInformationMessage).toHaveBeenCalledTimes(1);
+        });
+
+        it('interactive installs show both toasts', async () => {
+            await manager.install('0.3.0', { reason: 'a', interactive: true });
+
+            expect(mocks.showTimedMessage).toHaveBeenCalledWith('ALCops: Installing MCP server v0.3.0...');
+            expect(mocks.showTimedMessage).toHaveBeenCalledWith('ALCops MCP server v0.3.0 installed.');
+        });
+
         it('automatic: says nothing when up to date', async () => {
             deps.queryLatestVersion.mockResolvedValue('0.2.0');
 
@@ -822,11 +946,13 @@ describe('McpServerManager', () => {
             expect(deps.detectSdk).not.toHaveBeenCalled();
         });
 
-        it('dispose removes the listeners', () => {
+        it('dispose removes the listeners and the file watcher', () => {
             manager.dispose();
 
             expect(mocks.configListeners).toHaveLength(0);
             expect(mocks.folderListeners).toHaveLength(0);
+            expect(mocks.watcherDisposed).toBe(true);
+            expect(mocks.watcherListeners.create).toHaveLength(0);
         });
     });
 

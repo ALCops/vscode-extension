@@ -61,6 +61,7 @@ npm ci
 │   ├── mcp/
 │   │   ├── mcp-server-manager.ts     # VS Code wiring: MCP provider, install, updates, notifications
 │   │   ├── mcp-server-definition.ts  # Pure: DevTools source chain and the server command line
+│   │   ├── al-project.ts             # Pure: is this app.json an AL app manifest?
 │   │   ├── mcp-tool-installer.ts     # Pure: tool path, installed version, dotnet tool install
 │   │   └── dotnet-cli.ts             # Pure: execFile wrapper and .NET SDK detection
 │   └── utils.ts                  # Shared helpers (formatError, showTimedMessage)

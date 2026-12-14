@@ -2,7 +2,9 @@ import * as path from 'node:path';
 import { describe, it, expect } from 'vitest';
 import {
     buildLaunchSpec,
+    buildDefinitionVersion,
     describeDevToolsSource,
+    hasAlcopsAnalyzers,
     mapChannelToAnalyzersMode,
     resolveDevToolsSource,
     type LaunchSpecOptions,
@@ -23,8 +25,13 @@ describe('resolveDevToolsSource', () => {
     });
 
     it('uses the AL extension folder when it has the compiler and almcp', () => {
-        expect(resolveDevToolsSource({ settingPath: undefined, alAnalyzersDir: AL_BIN, fileExists: both }))
-            .toEqual({ kind: 'al-extension', path: AL_BIN });
+        expect(resolveDevToolsSource({ settingPath: undefined, alAnalyzersDir: AL_BIN, fileExists: both, listDir: () => ['ALCops.Common.dll'] }))
+            .toEqual({ kind: 'al-extension', path: AL_BIN, analyzersInstalled: true });
+    });
+
+    it('reports when the ALCops analyzers are not in the AL extension folder yet', () => {
+        expect(resolveDevToolsSource({ settingPath: undefined, alAnalyzersDir: AL_BIN, fileExists: both, listDir: () => ['almcp.dll'] }))
+            .toEqual({ kind: 'al-extension', path: AL_BIN, analyzersInstalled: false });
     });
 
     it('leaves it to the server when almcp is missing (AL 17 and older)', () => {
@@ -49,8 +56,28 @@ describe('resolveDevToolsSource', () => {
 describe('describeDevToolsSource', () => {
     it('names every source', () => {
         expect(describeDevToolsSource({ kind: 'setting', path: '/d' })).toBe('alcops.mcp.devToolsPath (/d)');
-        expect(describeDevToolsSource({ kind: 'al-extension', path: '/al/bin' })).toBe('AL Language extension (/al/bin)');
+        expect(describeDevToolsSource({ kind: 'al-extension', path: '/al/bin', analyzersInstalled: true })).toBe('AL Language extension (/al/bin)');
+        expect(describeDevToolsSource({ kind: 'al-extension', path: '/al/bin', analyzersInstalled: false }))
+            .toBe('AL Language extension (/al/bin), ALCops analyzers provisioned by the server');
         expect(describeDevToolsSource({ kind: 'server-probe' })).toBe('detected by the MCP server');
+    });
+});
+
+describe('hasAlcopsAnalyzers', () => {
+    it('looks for an ALCops.*.dll, case-insensitively', () => {
+        expect(hasAlcopsAnalyzers('/d', () => ['Microsoft.Dynamics.Nav.CodeAnalysis.dll', 'ALCops.Common.dll'])).toBe(true);
+        expect(hasAlcopsAnalyzers('/d', () => ['alcops.applicationcop.dll'])).toBe(true);
+        expect(hasAlcopsAnalyzers('/d', () => ['ALCops.json', 'almcp.dll', '.alcops-manifest.json'])).toBe(false);
+        expect(hasAlcopsAnalyzers('/d', () => [])).toBe(false);
+    });
+});
+
+describe('buildDefinitionVersion', () => {
+    it('adds the analyzers version as build metadata', () => {
+        expect(buildDefinitionVersion('0.2.0', '1.4.0')).toBe('0.2.0+analyzers.1.4.0');
+        expect(buildDefinitionVersion('0.2.0', null)).toBe('0.2.0');
+        expect(buildDefinitionVersion(undefined, '1.4.0')).toBe('custom+analyzers.1.4.0');
+        expect(buildDefinitionVersion(undefined, undefined)).toBeUndefined();
     });
 });
 
@@ -67,7 +94,7 @@ describe('buildLaunchSpec', () => {
         executable: 'C:\\Users\\me\\AppData\\Roaming\\Code\\User\\globalStorage\\arthurvdv.alcops\\mcp-tools\\alcops-mcp.exe',
         version: '0.2.0',
         workspaceFolders: ['C:\\src\\My App'],
-        devTools: { kind: 'al-extension', path: 'C:\\ext\\al\\bin' },
+        devTools: { kind: 'al-extension', path: 'C:\\ext\\al\\bin', analyzersInstalled: true },
         channel: 'stable',
         proxyAlmcp: true,
         additionalArgs: [],
@@ -81,6 +108,18 @@ describe('buildLaunchSpec', () => {
             cwd: 'C:\\src\\My App',
             version: '0.2.0',
         });
+    });
+
+    it('al-extension without the ALCops analyzers yet: lets the server provision them', () => {
+        const devTools = { kind: 'al-extension', path: '/al/bin', analyzersInstalled: false } as const;
+
+        expect(buildLaunchSpec({ ...base, devTools }).args)
+            .toEqual(['--projects', 'C:\\src\\My App', '--devtools-path', '/al/bin', '--alcops-analyzers', 'latest']);
+        expect(buildLaunchSpec({ ...base, devTools, channel: 'beta' }).args.slice(-1)).toEqual(['prerelease']);
+    });
+
+    it('folds the analyzers version into the definition version', () => {
+        expect(buildLaunchSpec({ ...base, analyzersVersion: '1.4.0' }).version).toBe('0.2.0+analyzers.1.4.0');
     });
 
     it('setting: only passes the folder', () => {

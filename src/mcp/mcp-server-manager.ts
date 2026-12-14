@@ -9,7 +9,8 @@ import { formatUpdateMessage, showUpdatePrompt, type UpdatePromptChoice } from '
 import { formatError, showTimedMessage } from '../utils.js';
 import type { VersionManager } from '../version-manager.js';
 import { detectDotnetSdk, MIN_SDK_MAJOR, type SdkStatus } from './dotnet-cli.js';
-import { buildLaunchSpec, describeDevToolsSource, resolveDevToolsSource, type DevToolsSource, type LaunchSpec } from './mcp-server-definition.js';
+import { APP_JSON_EXCLUDE, APP_JSON_GLOB, isAlAppJson, MAX_APP_JSON_CANDIDATES } from './al-project.js';
+import { buildLaunchSpec, describeDevToolsSource, listDirSafe, resolveDevToolsSource, type DevToolsSource, type LaunchSpec } from './mcp-server-definition.js';
 import {
     getToolPath,
     installMcpTool,
@@ -34,7 +35,13 @@ export interface McpServerManagerDeps {
     readInstalledTool: (toolPath: string) => InstalledMcpTool | null;
     queryLatestVersion: (channel: UpdateChannel, packageId: string) => Promise<string | null>;
     fileExists: (filePath: string) => boolean;
+    listDir: (dir: string) => string[];
+    /** Wait, e.g. the random delay before the first install. */
+    sleep: (ms: number) => Promise<void>;
 }
+
+/** Upper bound of the random delay before the first install, so windows restored together rarely install at once. */
+export const FIRST_INSTALL_MAX_DELAY_MS = 3000;
 
 const DEFAULT_DEPS: McpServerManagerDeps = {
     detectSdk: () => detectDotnetSdk(),
@@ -42,6 +49,8 @@ const DEFAULT_DEPS: McpServerManagerDeps = {
     readInstalledTool: toolPath => readInstalledToolFromDisk(toolPath),
     queryLatestVersion: (channel, packageId) => queryNuGetLatestVersion(channel, packageId),
     fileExists: filePath => fs.existsSync(filePath),
+    listDir: dir => listDirSafe(dir),
+    sleep: ms => new Promise(resolve => setTimeout(resolve, ms)),
 };
 
 /** Result of {@link McpServerManager.install}: the installed tool, `busy` when refused, null on error. */
@@ -50,7 +59,7 @@ export type McpInstallResult = InstalledMcpTool | 'busy' | null;
 /** Options of {@link McpServerManager.install}. */
 export interface McpInstallOptions {
     reason: string;
-    /** Show the "Installing" toast; failures are reported every time unless `automatic`. */
+    /** Show the "Installing" and "installed" toasts and report every failure (unless `automatic`). */
     interactive: boolean;
     /**
      * An automatic update (`auto` mode): the toasts are shown, but a failure is reported only
@@ -141,13 +150,16 @@ export class McpServerManager implements vscode.Disposable, UpdateCompanion {
                     }
                 }
             }),
-            vscode.workspace.onDidChangeWorkspaceFolders(() => {
-                this.refresh();
-                if (this.startupSkippedNoProject) {
-                    // A folder was added: it may hold an AL project now
-                    void this.performStartupChecks();
-                }
-            }),
+            vscode.workspace.onDidChangeWorkspaceFolders(() => this.onProjectsChanged()),
+        );
+
+        // An AL project can appear later (e.g. "AL: Go!" in an empty folder) or stop being one
+        const watcher = vscode.workspace.createFileSystemWatcher(APP_JSON_GLOB);
+        this.disposables.push(
+            watcher,
+            watcher.onDidCreate(() => this.onProjectsChanged()),
+            watcher.onDidChange(() => this.onProjectsChanged()),
+            watcher.onDidDelete(() => this.onProjectsChanged()),
         );
     }
 
@@ -174,13 +186,34 @@ export class McpServerManager implements vscode.Disposable, UpdateCompanion {
         }
     }
 
-    /** True when a workspace folder contains an `app.json` (an AL project). */
+    /** Workspace folders or an `app.json` changed: refresh, and run startup checks skipped for lack of a project. */
+    private onProjectsChanged(): void {
+        this.refresh();
+        if (this.startupSkippedNoProject) {
+            void this.performStartupChecks();
+        }
+    }
+
+    /**
+     * True when the workspace contains an AL project: an `app.json` with the AL keys (Expo and
+     * React Native use the same file name). Reads at most a few candidates; never throws.
+     */
     private async hasAlProject(token?: vscode.CancellationToken): Promise<boolean> {
         if ((vscode.workspace.workspaceFolders ?? []).length === 0) {
             return false;
         }
-        const appJson = await vscode.workspace.findFiles('**/app.json', '**/node_modules/**', 1, token);
-        return appJson.length > 0;
+        const candidates = await vscode.workspace.findFiles(APP_JSON_GLOB, APP_JSON_EXCLUDE, MAX_APP_JSON_CANDIDATES, token);
+        for (const uri of candidates) {
+            try {
+                const bytes = await vscode.workspace.fs.readFile(uri);
+                if (isAlAppJson(Buffer.from(bytes).toString('utf8'))) {
+                    return true;
+                }
+            } catch (error) {
+                log.debug(`Could not read ${uri.fsPath}: ${formatError(error)}`);
+            }
+        }
+        return false;
     }
 
     /** True while an update prompt is open or an install is running. */
@@ -218,6 +251,7 @@ export class McpServerManager implements vscode.Disposable, UpdateCompanion {
             const spec = buildLaunchSpec({
                 executable: server.executable,
                 version: server.version,
+                analyzersVersion: this.versionManager.getInstalledALCopsVersionFromManifest(),
                 workspaceFolders: folders,
                 devTools,
                 channel: getUpdateSettings().channel,
@@ -260,6 +294,7 @@ export class McpServerManager implements vscode.Disposable, UpdateCompanion {
             settingPath: settings.devToolsPath,
             alAnalyzersDir: getAnalyzersPath(),
             fileExists: this.deps.fileExists,
+            listDir: this.deps.listDir,
         });
     }
 
@@ -319,6 +354,16 @@ export class McpServerManager implements vscode.Disposable, UpdateCompanion {
                 return;
             }
 
+            // Windows restored together would all install at once: wait a moment, then look again.
+            // Another window can still install at the same time; the second dotnet call then
+            // fails or finds it installed, and the next start heals either way.
+            await this.deps.sleep(Math.random() * FIRST_INSTALL_MAX_DELAY_MS);
+            if (this.deps.readInstalledTool(this.toolPath)) {
+                log.debug('The ALCops MCP server was installed by another window meanwhile.');
+                this.refresh();
+                return;
+            }
+
             const latest = await this.deps.queryLatestVersion(getUpdateSettings().channel, MCP_PACKAGE_ID);
             if (!latest) {
                 log.warn('Could not determine the latest ALCops MCP server version. It is installed at a later start.');
@@ -374,13 +419,17 @@ export class McpServerManager implements vscode.Disposable, UpdateCompanion {
 
     private async runInstall(version: string, opts: McpInstallOptions, onFailure: (failure: InstallFailure) => void): Promise<McpInstallResult> {
         log.info(`Installing the ALCops MCP server v${version} (${opts.reason}) in ${this.toolPath}...`);
-        showTimedMessage(`ALCops: Installing MCP server v${version}...`);
+        if (opts.interactive) {
+            showTimedMessage(`ALCops: Installing MCP server v${version}...`);
+        }
         const wasInstalled = this.deps.readInstalledTool(this.toolPath) !== null;
 
         try {
             const installed = await this.deps.installTool({ version, toolPath: this.toolPath });
             log.info(`Installed the ALCops MCP server v${installed.version}.`);
-            showTimedMessage(`${PRODUCT} v${installed.version} installed.`);
+            if (opts.interactive) {
+                showTimedMessage(`${PRODUCT} v${installed.version} installed.`);
+            }
             await this.clearSkipIfInstalled(installed.version);
             this.refresh();
             return installed;
@@ -429,6 +478,10 @@ export class McpServerManager implements vscode.Disposable, UpdateCompanion {
         }
         if (this.isBusy()) {
             skip(`${PRODUCT}: an installation or update prompt is already in progress.`);
+            return;
+        }
+        // Automatic checks only in AL windows; the command may run anywhere
+        if (!opts.manual && !await this.hasAlProject()) {
             return;
         }
         if (this.sdkStatus?.kind === 'missing' || (opts.manual && this.sdkStatus === undefined)) {
