@@ -176,7 +176,7 @@ export async function queryLatestVersion(channel: 'stable' | 'beta' | 'alpha'): 
 
         const filtered = registrationVersions
             .filter(v => v.listed)
-            .filter(v => valid(v.version) !== null)
+            .filter(v => isValidPackageVersion(v.version))
             .filter(v => {
                 const pre = prerelease(v.version);
                 switch (channel) {
@@ -218,7 +218,7 @@ const BASE64_PATTERN = /^[A-Za-z0-9+/]+={0,2}$/;
 export async function fetchPackageHash(version: string): Promise<PackageHash> {
     assertValidPackageVersion(version);
     const versions = await queryNuGetRegistration(PACKAGE_NAME);
-    const leaf = versions.find(v => valid(v.version) !== null && eq(v.version, version));
+    const leaf = versions.find(v => isValidPackageVersion(v.version) && eq(v.version, version));
     if (!leaf) {
         throw new Error(`ALCops.Analyzers ${version} is not published on NuGet`);
     }

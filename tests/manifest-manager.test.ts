@@ -154,6 +154,13 @@ describe('legacy pending update', () => {
         expect(getLegacyPendingUpdate(tempDir)).toBeNull();
     });
 
+    it('ignores an invalid pending version and removes the pending fields', () => {
+        writeRaw({ ...base, pendingUpdate: true, pendingVersion: '../x' });
+
+        expect(getLegacyPendingUpdate(tempDir)).toBeNull();
+        expect(readRaw()).toEqual(base);
+    });
+
     it('ignores an invalid pending version with a warning', () => {
         for (const pendingVersion of ['../2.0.0', 'v2.0.0', '2.0']) {
             logMocks.warn.mockClear();

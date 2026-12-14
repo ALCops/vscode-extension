@@ -198,7 +198,8 @@ export function createManifest(
 
 /**
  * The version a legacy manifest marked for installation on the next startup, if any.
- * An invalid version is ignored (null, with a warning in the log).
+ * An invalid version is ignored (null, with a warning in the log) and the pending fields are
+ * removed, so it is attempted only once like every other legacy pending update.
  */
 export function getLegacyPendingUpdate(targetPath: string): string | null {
     try {
@@ -206,6 +207,7 @@ export function getLegacyPendingUpdate(targetPath: string): string | null {
         if (manifest?.pendingUpdate && manifest.pendingVersion) {
             if (!isValidPackageVersion(manifest.pendingVersion)) {
                 log.warn(`Ignoring the legacy pending update: invalid version "${manifest.pendingVersion}"`);
+                clearLegacyPendingUpdate(targetPath);
                 return null;
             }
             return manifest.pendingVersion;

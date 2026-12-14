@@ -18,7 +18,7 @@ vi.mock('https', () => ({
 }));
 
 import {
-    assertValidPackageVersion, fetchPackageHash, getPackageDownloadUrl, isValidPackageVersion, parseRegistrationIndex,
+    assertValidPackageVersion, fetchPackageHash, queryLatestVersion, getPackageDownloadUrl, isValidPackageVersion, parseRegistrationIndex,
     queryNuGetRegistration, verifyPackageHash,
 } from '../src/nuget.js';
 import type { PackageHash, RegistrationIndex } from '../src/nuget.js';
@@ -314,6 +314,14 @@ describe('queryNuGetRegistration', () => {
         await queryNuGetRegistration('Test');
         const headers = (mockHttpsGet.mock.calls[0][1] as { headers: Record<string, string> }).headers;
         expect(headers['User-Agent']).toBe(`NuGet VS VSIX/0.0.0-test (Node.js ${process.version}; ${os.type()} ${os.release()})`);
+    });
+});
+
+describe('queryLatestVersion', () => {
+    it('skips versions that are not normalized package versions', async () => {
+        serve({ [REGISTRATION_URL]: { items: [{ '@id': `${REGISTRATION_URL}#page/0`, items: [leaf('1.0.0'), leaf('v2.0.0')] }] } });
+
+        await expect(queryLatestVersion('stable')).resolves.toBe('1.0.0');
     });
 });
 
