@@ -105,6 +105,12 @@ describe('detectDotnetSdk', () => {
             .toMatchObject({ kind: 'missing', reason: 'no-sdk' });
     });
 
+    it('failed: a non-zero exit with another error', async () => {
+        const status = await detectDotnetSdk(runnerReturning({ exitCode: 1, stderr: '\nError: corrupt install\nmore details' }));
+
+        expect(status).toEqual({ kind: 'missing', reason: 'failed', detail: '`dotnet --list-sdks` failed: Error: corrupt install' });
+    });
+
     it('too-old: the newest SDK is 9', async () => {
         const status = await detectDotnetSdk(runnerReturning({ stdout: '8.0.428 [x]\n9.0.100 [x]\n' }));
 

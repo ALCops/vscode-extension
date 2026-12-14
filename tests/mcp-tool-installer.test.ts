@@ -28,6 +28,7 @@ describe('buildInstallArgs', () => {
     it('installs, updates or downgrades with one command', () => {
         expect(buildInstallArgs('0.3.0-alpha.5', '/storage/mcp-tools')).toEqual([
             'tool', 'install', 'ALCops.Mcp', '--tool-path', '/storage/mcp-tools', '--version', '0.3.0-alpha.5', '--allow-downgrade',
+            '--add-source', 'https://api.nuget.org/v3/index.json',
         ]);
     });
 });

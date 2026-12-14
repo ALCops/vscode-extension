@@ -120,7 +120,7 @@ export function isSdkSufficient(version: string): boolean {
 }
 
 /** Why the .NET SDK cannot be used. */
-export type SdkMissingReason = 'not-found' | 'no-sdk' | 'too-old' | 'timeout';
+export type SdkMissingReason = 'not-found' | 'no-sdk' | 'too-old' | 'timeout' | 'failed';
 
 /** Result of {@link detectDotnetSdk}. */
 export type SdkStatus =
@@ -147,6 +147,10 @@ export async function detectDotnetSdk(run: CommandRunner = runCommand): Promise<
     }
 
     const version = result.exitCode === 0 ? parseSdkVersion(result.stdout) : null;
+    const stderrLine = result.stderr.split(/\r?\n/).map(line => line.trim()).find(line => line !== '');
+    if (!version && result.exitCode !== 0 && stderrLine && !/No \.NET SDKs were found/i.test(result.stderr)) {
+        return { kind: 'missing', reason: 'failed', detail: `\`dotnet --list-sdks\` failed: ${stderrLine}` };
+    }
     if (!version) {
         return { kind: 'missing', reason: 'no-sdk', detail: 'no .NET SDK is installed, only a runtime' };
     }

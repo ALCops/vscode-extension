@@ -495,17 +495,34 @@ describe('McpServerManager', () => {
             expect(deps.detectSdk).not.toHaveBeenCalled();
 
             mocks.findFiles.mockResolvedValue([{ fsPath: '/src/app/app.json' }]);
-            mocks.watcherListeners.create.forEach(l => l());
+            mocks.watcherListeners.create.forEach(l => (l as (uri: { fsPath: string }) => void)({ fsPath: '/src/app/app.json' }));
 
             await vi.waitFor(() => expect(deps.installTool).toHaveBeenCalled());
             expect(changes).toBeGreaterThan(0);
         });
 
-        it('an app.json change or delete refreshes the definition', () => {
-            mocks.watcherListeners.change.forEach(l => l());
-            mocks.watcherListeners.delete.forEach(l => l());
+        it('an app.json change or delete refreshes the definition once per burst, ignoring node_modules', () => {
+            vi.useFakeTimers();
+            try {
+                const fire = (kind: 'change' | 'delete', fsPath: string) =>
+                    mocks.watcherListeners[kind].forEach(l => (l as (uri: { fsPath: string }) => void)({ fsPath }));
+                fire('change', '/src/app/app.json');
+                fire('delete', '/src/app/app.json');
+                expect(changes).toBe(0);
+                vi.advanceTimersByTime(500);
+                expect(changes).toBe(1);
 
-            expect(changes).toBe(2);
+                fire('change', '/src/web/node_modules/pkg/app.json');
+                vi.advanceTimersByTime(500);
+                expect(changes).toBe(1);
+
+                fire('change', '/src/app/app.json');
+                manager.dispose();
+                vi.advanceTimersByTime(500);
+                expect(changes).toBe(1);
+            } finally {
+                vi.useRealTimers();
+            }
             expect(deps.detectSdk).not.toHaveBeenCalled();
         });
 
@@ -586,6 +603,24 @@ describe('McpServerManager', () => {
             expect(deps.installTool).not.toHaveBeenCalled();
         });
 
+        it('an automatic check before the startup detection detects first and skips when missing', async () => {
+            await manager.checkForUpdates({ periodic: true, manual: false });
+
+            expect(deps.detectSdk).toHaveBeenCalledTimes(1);
+            expect(deps.queryLatestVersion).not.toHaveBeenCalled();
+            expect(deps.installTool).not.toHaveBeenCalled();
+        });
+
+        it('a "failed" detection gets its own warning', async () => {
+            deps.detectSdk.mockResolvedValue({ kind: 'missing', reason: 'failed', detail: '`dotnet --list-sdks` failed: boom' });
+
+            await manager.performStartupChecks();
+
+            expect(mocks.showWarningMessage).toHaveBeenCalledWith(
+                expect.stringContaining('ALCops MCP server could not check for the .NET 10 SDK (`dotnet --list-sdks` failed: boom)'),
+                'Open download page', 'Retry');
+        });
+
         it('skips the automatic update check', async () => {
             await manager.performStartupChecks();
             await manager.checkForUpdates({ periodic: true, manual: false });
@@ -603,12 +638,17 @@ describe('McpServerManager', () => {
             expect(deps.queryLatestVersion).not.toHaveBeenCalled();
         });
 
-        it('a manual check continues when the SDK is there now', async () => {
+        it('a manual check continues when the SDK is there now and refreshes the definition', async () => {
             await manager.performStartupChecks();
             deps.detectSdk.mockResolvedValue({ kind: 'ok', version: '10.0.100' });
             deps.queryLatestVersion.mockResolvedValue('0.3.0');
+            expect(await provider().provideMcpServerDefinitions(token)).toEqual([]);
+            const before = changes;
 
             await manager.checkForUpdates({ periodic: false, manual: true });
+
+            expect(changes).toBeGreaterThan(before);
+            expect(await provider().provideMcpServerDefinitions(token)).toHaveLength(1);
 
             expect(mocks.showInformationMessage).toHaveBeenCalledWith(
                 'ALCops MCP server update available: 0.2.0 → 0.3.0', 'Install Now', 'Skip This Version');

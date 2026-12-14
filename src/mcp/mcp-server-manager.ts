@@ -40,6 +40,9 @@ export interface McpServerManagerDeps {
     sleep: (ms: number) => Promise<void>;
 }
 
+/** Delay that coalesces bursts of `app.json` watcher events. */
+export const APP_JSON_DEBOUNCE_MS = 500;
+
 /** Upper bound of the random delay before the first install, so windows restored together rarely install at once. */
 export const FIRST_INSTALL_MAX_DELAY_MS = 3000;
 
@@ -124,6 +127,8 @@ export class McpServerManager implements vscode.Disposable, UpdateCompanion {
     private readonly available: boolean;
     /** The startup checks were skipped because the workspace had no AL project; a folder change runs them again. */
     private startupSkippedNoProject = false;
+    /** Pending debounced `app.json` watcher event. */
+    private appJsonDebounce: ReturnType<typeof setTimeout> | undefined;
 
     constructor(context: vscode.ExtensionContext, private readonly versionManager: VersionManager, deps: Partial<McpServerManagerDeps> = {}) {
         this.deps = { ...DEFAULT_DEPS, ...deps };
@@ -157,9 +162,9 @@ export class McpServerManager implements vscode.Disposable, UpdateCompanion {
         const watcher = vscode.workspace.createFileSystemWatcher(APP_JSON_GLOB);
         this.disposables.push(
             watcher,
-            watcher.onDidCreate(() => this.onProjectsChanged()),
-            watcher.onDidChange(() => this.onProjectsChanged()),
-            watcher.onDidDelete(() => this.onProjectsChanged()),
+            watcher.onDidCreate(uri => this.onAppJsonChanged(uri)),
+            watcher.onDidChange(uri => this.onAppJsonChanged(uri)),
+            watcher.onDidDelete(uri => this.onAppJsonChanged(uri)),
         );
     }
 
@@ -184,6 +189,18 @@ export class McpServerManager implements vscode.Disposable, UpdateCompanion {
             log.warn(`Failed to register the ALCops MCP server provider: ${formatError(error)}. The ALCops MCP server is not available.`);
             return false;
         }
+    }
+
+    /** Watcher event: ignore `node_modules`, and debounce bursts (e.g. a git checkout). */
+    private onAppJsonChanged(uri: vscode.Uri): void {
+        if (/[\\/]node_modules[\\/]/.test(uri.fsPath)) {
+            return;
+        }
+        clearTimeout(this.appJsonDebounce);
+        this.appJsonDebounce = setTimeout(() => {
+            this.appJsonDebounce = undefined;
+            this.onProjectsChanged();
+        }, APP_JSON_DEBOUNCE_MS);
     }
 
     /** Workspace folders or an `app.json` changed: refresh, and run startup checks skipped for lack of a project. */
@@ -484,9 +501,16 @@ export class McpServerManager implements vscode.Disposable, UpdateCompanion {
         if (!opts.manual && !await this.hasAlProject()) {
             return;
         }
-        if (this.sdkStatus?.kind === 'missing' || (opts.manual && this.sdkStatus === undefined)) {
-            // A manual check detects again (the SDK may have been installed since); ensureSdk reports a missing one
-            if (!opts.manual || !await this.ensureSdk(true)) {
+        if (this.sdkStatus?.kind !== 'ok') {
+            if (opts.manual) {
+                // Detect again (the SDK may have been installed since); ensureSdk reports a missing one
+                if (!await this.ensureSdk(true)) {
+                    return;
+                }
+                // The provider returned nothing while the SDK was missing: let VS Code ask again
+                this.refresh();
+            } else if (this.sdkStatus !== undefined || !await this.ensureSdk(false)) {
+                // Known to be missing, or the startup detection has not finished and finds none
                 return;
             }
         }
@@ -615,7 +639,9 @@ export class McpServerManager implements vscode.Disposable, UpdateCompanion {
     private async showSdkMissing(status: Extract<SdkStatus, { kind: 'missing' }>): Promise<void> {
         try {
             const choice = await vscode.window.showWarningMessage(
-                `${PRODUCT} needs the .NET 10 SDK (${status.detail}). Install it to make the ALCops tools available to AI agents, or turn the server off with "alcops.mcp.enabled".`,
+                status.reason === 'failed'
+                    ? `${PRODUCT} could not check for the .NET 10 SDK (${status.detail}). Check the .NET installation, or turn the server off with "alcops.mcp.enabled".`
+                    : `${PRODUCT} needs the .NET 10 SDK (${status.detail}). Install it to make the ALCops tools available to AI agents, or turn the server off with "alcops.mcp.enabled".`,
                 OPEN_DOWNLOAD_PAGE, RETRY);
             if (choice === OPEN_DOWNLOAD_PAGE) {
                 await vscode.env.openExternal(vscode.Uri.parse(DOTNET_DOWNLOAD_URL));
@@ -656,6 +682,8 @@ export class McpServerManager implements vscode.Disposable, UpdateCompanion {
     }
 
     dispose(): void {
+        clearTimeout(this.appJsonDebounce);
+        this.appJsonDebounce = undefined;
         for (const disposable of this.disposables) {
             disposable.dispose();
         }

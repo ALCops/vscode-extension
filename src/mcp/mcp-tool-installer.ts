@@ -9,6 +9,8 @@ export const MCP_PACKAGE_ID = 'ALCops.Mcp';
 export const MCP_COMMAND_NAME = 'alcops-mcp';
 /** Folder below the extension's global storage that serves as the `--tool-path`. */
 export const MCP_TOOL_DIR = 'mcp-tools';
+/** nuget.org, added as a source so the install works next to internal-only NuGet configurations. */
+export const NUGET_ORG_SOURCE = 'https://api.nuget.org/v3/index.json';
 /** Timeout of `dotnet tool install` (it downloads the package and its dependencies). */
 export const INSTALL_TIMEOUT_MS = 5 * 60 * 1000;
 
@@ -65,7 +67,7 @@ export function readInstalledTool(toolPath: string, platform: NodeJS.Platform = 
 
 /** Arguments of the one command that installs, updates or downgrades the tool. */
 export function buildInstallArgs(version: string, toolPath: string): string[] {
-    return ['tool', 'install', MCP_PACKAGE_ID, '--tool-path', toolPath, '--version', version, '--allow-downgrade'];
+    return ['tool', 'install', MCP_PACKAGE_ID, '--tool-path', toolPath, '--version', version, '--allow-downgrade', '--add-source', NUGET_ORG_SOURCE];
 }
 
 /** Options of {@link installMcpTool}. */
