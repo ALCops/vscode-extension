@@ -104,7 +104,8 @@ async function downloadALCopsAnalyzersInternal(version: string, opts: DownloadOp
             headers: nugetHeaders(),
             signal: opts.signal,
             onProgress: (bytesReceived, totalBytes) => opts.onProgress?.({ step: 'downloading', bytesReceived, totalBytes }),
-            maxBytes: MAX_PACKAGE_BYTES,
+            // A body larger than the published size can never match the hash
+            maxBytes: expectedHash.size !== undefined ? Math.min(expectedHash.size, MAX_PACKAGE_BYTES) : MAX_PACKAGE_BYTES,
         });
         // Also covers a cancel that arrives between the end of the download and this check.
         // After this point a cancel request is ignored: the remaining steps are short and

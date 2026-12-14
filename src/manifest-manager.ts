@@ -41,10 +41,14 @@ export type ManifestParseResult =
     | { manifest: ALCopsManifest; error?: undefined }
     | { manifest: null; error: string };
 
+/** The placeholder older versions wrote when the installed version was not known. */
+const LEGACY_UNKNOWN_VERSION = 'unknown';
+
 const REQUIRED_STRING_FIELDS = ['alcopsVersion', 'alExtensionVersion', 'downloadedAt', 'targetFramework'] as const;
 
 /**
- * Validate parsed manifest JSON. All five fields are required with the right types, every
+ * Validate parsed manifest JSON. All five fields are required with the right types,
+ * `alcopsVersion` must be a valid package version or the legacy placeholder `'unknown'`, every
  * `files` entry must be a plain file name ({@link isPlainFileName}), and the legacy
  * `pendingUpdate`/`pendingVersion` must be a boolean/string when present. Returns a new
  * object with only the known keys.
@@ -58,6 +62,10 @@ export function parseManifest(value: unknown): ManifestParseResult {
         if (typeof raw[field] !== 'string') {
             return { manifest: null, error: `${field} is not a string` };
         }
+    }
+    // A version that cannot be installed would be suggested for a reinstall at every startup
+    if (raw.alcopsVersion !== LEGACY_UNKNOWN_VERSION && !isValidPackageVersion(raw.alcopsVersion as string)) {
+        return { manifest: null, error: 'alcopsVersion is not a valid version' };
     }
     const files = raw.files;
     if (!Array.isArray(files)) {

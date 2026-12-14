@@ -203,7 +203,7 @@ export interface PackageHash {
     algorithm: 'SHA512';
     /** The base64 SHA-512 of the `.nupkg` (64 bytes once decoded). */
     base64: string;
-    /** The package size in bytes, when the catalog leaf has it. */
+    /** The package size in bytes, when the catalog leaf has it. Caps the download: a larger body cannot match the hash. */
     size?: number;
 }
 

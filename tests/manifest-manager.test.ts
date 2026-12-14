@@ -44,6 +44,14 @@ describe('parseManifest', () => {
             .toEqual({ ...validManifest, pendingUpdate: true, pendingVersion: '2.0.0' });
     });
 
+    it.each(['unknown', '1.5.0-beta.1'])('accepts alcopsVersion %j', (alcopsVersion) => {
+        expect(parseManifest({ ...validManifest, alcopsVersion }).manifest).toEqual({ ...validManifest, alcopsVersion });
+    });
+
+    it.each(['v1.5.0', '1.5.0+build', '../1.5.0', ''])('rejects alcopsVersion %j', (alcopsVersion) => {
+        expect(parseManifest({ ...validManifest, alcopsVersion })).toEqual({ manifest: null, error: 'alcopsVersion is not a valid version' });
+    });
+
     it('accepts the legacy placeholder "unknown"', () => {
         const legacy = { ...validManifest, alcopsVersion: 'unknown', alExtensionVersion: 'unknown', targetFramework: 'unknown' };
         expect(parseManifest(legacy).manifest).toEqual(legacy);

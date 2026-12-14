@@ -253,6 +253,8 @@ describe('downloadALCopsAnalyzers', () => {
      */
     function serveNuGet(opts: {
         published?: Buffer;
+        /** The catalog `packageSize`; defaults to the length of the served package. */
+        packageSize?: number;
         writePackage?: (response: FakeResponse) => void;
     } = {}): void {
         const hash = crypto.createHash('sha512').update(opts.published ?? nupkg).digest('base64');
@@ -273,7 +275,7 @@ describe('downloadALCopsAnalyzers', () => {
             } else if (url === catalogUrl) {
                 const response = createStreamResponse(200);
                 cb(response);
-                response.end(Buffer.from(JSON.stringify({ packageHash: hash, packageHashAlgorithm: 'SHA512', packageSize: nupkg.length })));
+                response.end(Buffer.from(JSON.stringify({ packageHash: hash, packageHashAlgorithm: 'SHA512', packageSize: opts.packageSize ?? nupkg.length })));
             } else if (url === downloadUrl) {
                 const response = createStreamResponse(200, { 'content-length': String(nupkg.length) });
                 cb(response);
@@ -350,6 +352,17 @@ describe('downloadALCopsAnalyzers', () => {
 
         await expect(downloadALCopsAnalyzers('1.2.3')).rejects.toThrow(
             'Integrity check failed: the downloaded ALCops.Analyzers 1.2.3 package does not match the SHA-512 hash published by NuGet. Nothing was installed.');
+
+        expect(snapshotBin()).toEqual(before);
+        expect(alcopsTempDirs().filter(name => !tempDirsBefore.includes(name))).toEqual([]);
+    });
+
+    it('refuses a package larger than the size NuGet publishes without changing the analyzers folder', async () => {
+        const tempDirsBefore = alcopsTempDirs();
+        const before = snapshotBin();
+        serveNuGet({ packageSize: nupkg.length - 1 });
+
+        await expect(downloadALCopsAnalyzers('1.2.3')).rejects.toThrow(`larger than the limit of ${nupkg.length - 1} bytes`);
 
         expect(snapshotBin()).toEqual(before);
         expect(alcopsTempDirs().filter(name => !tempDirsBefore.includes(name))).toEqual([]);
