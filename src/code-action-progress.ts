@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { getALExtension } from './al-extension-handler.js';
 import { log } from './logger.js';
-import { formatError, showTimedMessage } from './utils.js';
+import { formatError, showStatusMessage } from './utils.js';
 import {
     CodeActionTitleCache,
     EditCounts,
@@ -577,27 +577,27 @@ export class CodeActionProgressTracker implements vscode.Disposable {
                 if (counts.files > 0 || counts.edits > 0) {
                     showSaveAllMessage(summary);
                 } else {
-                    showTimedMessage(summary);
+                    showStatusMessage(summary);
                 }
                 break;
             }
             case 'rejected':
                 log.info(`Fix-all not applied: ${run.identifier} (${run.scope}), ${elapsed}${end.reason ? `: ${end.reason}` : ''}.`);
-                showTimedMessage(formatNotAppliedMessage(run.title, elapsedMs, end.reason));
+                showStatusMessage(formatNotAppliedMessage(run.title, elapsedMs, end.reason));
                 break;
             case 'settled':
             case 'client-stopped':
                 if (run.unattributedEditSeen) {
                     log.info(`Fix-all finished: ${run.identifier} (${run.scope}), an edit arrived that could not be attributed, ${elapsed}.`);
-                    showTimedMessage(formatFinishedUncountedMessage(run.title, elapsedMs));
+                    showStatusMessage(formatFinishedUncountedMessage(run.title, elapsedMs));
                     break;
                 }
                 log.info(`Fix-all ended without an edit: ${run.identifier} (${run.scope}), ${elapsed}${end.kind === 'client-stopped' ? ', AL language server stopped' : ''}.`);
-                showTimedMessage(formatFinishedWithoutChangesMessage(run.title, elapsedMs));
+                showStatusMessage(formatFinishedWithoutChangesMessage(run.title, elapsedMs));
                 break;
             case 'failed':
                 log.warn(`Fix-all failed: ${run.identifier} (${run.scope}), ${elapsed}: ${end.reason}`);
-                showTimedMessage(formatFailedMessage(run.title, elapsedMs, end.reason));
+                showStatusMessage(formatFailedMessage(run.title, elapsedMs, end.reason));
                 break;
             case 'disposed':
                 break;

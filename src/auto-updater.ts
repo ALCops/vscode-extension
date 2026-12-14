@@ -1,10 +1,10 @@
 import * as vscode from 'vscode';
 import { VersionManager } from './version-manager.js';
-import { queryLatestVersion, downloadALCopsAnalyzers, type InstallOutcome } from './downloader.js';
+import { queryLatestVersion, downloadALCopsAnalyzers, type InstallOutcome, type InstallProgress } from './downloader.js';
 import { getLegacyPendingUpdate, clearLegacyPendingUpdate } from './manifest-manager.js';
 import { cleanupAsideFolders } from './file-staging.js';
 import { getAnalyzersPath, getALExtension } from './al-extension-handler.js';
-import { formatError, showTimedMessage } from './utils.js';
+import { formatError, showStatusMessage } from './utils.js';
 import { log } from './logger.js';
 import { getUpdateSettings, LEGACY_SETTING_IDS, UPDATE_SETTINGS_SECTION } from './settings.js';
 import { UpdateScheduler } from './update-scheduler.js';
@@ -14,8 +14,9 @@ const SKIP_VERSION = 'Skip This Version';
 const RELOAD_WINDOW = 'Reload Window';
 
 /**
- * Result of {@link AutoUpdater.install}: the downloader's outcome, or `busy` when the
- * install was refused because another one is still running.
+ * Result of {@link AutoUpdater.install}: the downloader's outcome (`installed`, or `cancelled`
+ * when the user cancelled the download), or `busy` when the install was refused because
+ * another one is still running.
  */
 export type InstallResult = InstallOutcome | { kind: 'busy'; version: string };
 
@@ -85,15 +86,16 @@ export class AutoUpdater {
     }
 
     /**
-     * The single install path. Owns logging, user-facing messages and the install event.
-     * Never throws: failures are logged and reported, and the method returns null.
-     * Returns `busy` without downloading when another install is already running.
+     * The single install path. Owns logging, the progress notification, user-facing messages
+     * and the install event. Never throws: failures are logged and reported, and the method
+     * returns null. Returns `busy` without downloading when another install is already running,
+     * and `cancelled` (logged only) when the user cancelled the download.
      */
     async install(version: string, opts: InstallOptions): Promise<InstallResult | null> {
         if (this.inFlightInstall) {
             log.info(`Skipping ALCops v${version} install (${opts.reason}): an installation is already in progress.`);
             if (opts.interactive) {
-                showTimedMessage('ALCops: an installation is already in progress.');
+                showStatusMessage('ALCops: an installation is already in progress.');
             }
             return { kind: 'busy', version };
         }
@@ -108,18 +110,23 @@ export class AutoUpdater {
 
     private async runInstall(version: string, opts: InstallOptions): Promise<InstallResult | null> {
         log.info(`Installing ALCops v${version} (${opts.reason})...`);
-        if (opts.interactive) {
-            showTimedMessage(`ALCops: Installing v${version}...`);
-        }
 
         try {
-            const outcome = await downloadALCopsAnalyzers(version);
+            // Every install shows the progress notification, interactive or not
+            const outcome = await vscode.window.withProgress(
+                { location: vscode.ProgressLocation.Notification, title: `ALCops v${version}`, cancellable: true },
+                (progress, token) => this.downloadWithProgress(version, progress, token));
+            if (outcome.kind === 'cancelled') {
+                log.info(`Installation of ALCops v${version} was cancelled (${opts.reason}).`);
+                return outcome;
+            }
+
             this._onDidInstallAnalyzers.fire(version);
             if (outcome.reloadRequired) {
                 // Not awaited: the install is done, so isBusy() clears while the prompt stays open
                 void this.promptReload(version);
             } else {
-                showTimedMessage(`ALCops v${version} installed successfully.`);
+                showStatusMessage(`ALCops v${version} installed successfully.`);
             }
             await this.clearSkipIfInstalled(version);
             return outcome;
@@ -127,6 +134,43 @@ export class AutoUpdater {
             log.error(`Failed to install ALCops v${version}:`, error);
             void vscode.window.showErrorMessage(`Failed to install ALCops v${version}: ${formatError(error)}`);
             return null;
+        }
+    }
+
+    /**
+     * Run the download inside the progress notification. Cancelling the notification aborts
+     * the download; once the download has finished, a cancel request is ignored.
+     */
+    private async downloadWithProgress(
+        version: string,
+        progress: vscode.Progress<{ message?: string; increment?: number }>,
+        token: vscode.CancellationToken
+    ): Promise<InstallOutcome> {
+        const controller = new AbortController();
+        const reporter = createInstallProgressReporter(progress);
+        // After the download a cancel request is ignored, so "Cancelling..." would be misleading then
+        let downloading = true;
+        const subscription = token.onCancellationRequested(() => {
+            if (downloading) {
+                progress.report({ message: 'Cancelling...' });
+            }
+            controller.abort();
+        });
+        if (token.isCancellationRequested) {
+            controller.abort();
+        }
+        try {
+            return await downloadALCopsAnalyzers(version, {
+                signal: controller.signal,
+                onProgress: (update) => {
+                    if (update.step !== 'downloading') {
+                        downloading = false;
+                    }
+                    reporter(update);
+                },
+            });
+        } finally {
+            subscription.dispose();
         }
     }
 
@@ -184,7 +228,7 @@ export class AutoUpdater {
 
             const currentVersion = this.versionManager.getInstalledALCopsVersionFromManifest();
             if (currentVersion === latestVersion) {
-                showTimedMessage(`ALCops is up to date (v${currentVersion})`);
+                showStatusMessage(`ALCops is up to date (v${currentVersion})`);
                 return;
             }
 
@@ -197,7 +241,7 @@ export class AutoUpdater {
     /**
      * Perform all startup checks: clean up replaced files, a legacy pending install,
      * reinstallation, and auto-updates.
-     * Any install result (installed or busy) ends the chain; only a failed install falls through.
+     * Any install result (installed, busy or cancelled) ends the chain; only a failed install falls through.
      */
     async performStartupChecks(): Promise<void> {
         try {
@@ -265,8 +309,8 @@ export class AutoUpdater {
      * Install the version that an older extension version deferred to the next startup
      * (`pendingUpdate`/`pendingVersion` in the manifest). One attempt only: the fields are
      * removed afterwards whatever the result.
-     * @returns true if the install was handled (installed or busy), so the startup chain stops;
-     *          false if there was nothing to do or the install failed
+     * @returns true if the install was handled (installed, busy or cancelled), so the startup
+     *          chain stops; false if there was nothing to do or the install failed
      */
     private async handleLegacyPendingUpdate(): Promise<boolean> {
         const analyzerPath = getAnalyzersPath();
@@ -291,7 +335,7 @@ export class AutoUpdater {
 
     /**
      * Handle reinstallation if needed (e.g., AL extension was updated, files are missing)
-     * @returns true if the reinstall was handled (installed or busy), so the
+     * @returns true if the reinstall was handled (installed, busy or cancelled), so the
      *          startup chain stops; false if there was nothing to do or the install failed
      */
     private async ensureValidInstallation(): Promise<boolean> {
@@ -384,7 +428,7 @@ export class AutoUpdater {
             await this.install(version, { reason, interactive: true });
         } else if (result === SKIP_VERSION) {
             await this.versionManager.setSkippedVersion(version);
-            showTimedMessage(`ALCops v${version} will be skipped. Use "Check for Updates" to install it later.`);
+            showStatusMessage(`ALCops v${version} will be skipped. Use "Check for Updates" to install it later.`);
         }
     }
 
@@ -394,4 +438,51 @@ export class AutoUpdater {
         this.scheduler = undefined;
         this._onDidInstallAnalyzers.dispose();
     }
+}
+
+/** Megabyte for the download size shown when the total size is unknown. */
+const BYTES_PER_MB = 1024 * 1024;
+
+/**
+ * Translate the downloader's progress into progress notification reports. Stateful: the
+ * percentage only goes up (with the matching `increment`), and equal reports are skipped.
+ * Without a total size it shows the downloaded megabytes and leaves the bar indeterminate.
+ */
+export function createInstallProgressReporter(
+    progress: vscode.Progress<{ message?: string; increment?: number }>
+): (update: InstallProgress) => void {
+    let lastPercent = 0;
+    let lastMbBucket = -1;
+    return (update) => {
+        switch (update.step) {
+            case 'downloading': {
+                const received = update.bytesReceived;
+                if (received === undefined) {
+                    progress.report({ message: 'Downloading...' });
+                    return;
+                }
+                const total = update.totalBytes;
+                if (total !== undefined && total > 0) {
+                    const percent = Math.min(100, Math.floor(received * 100 / total));
+                    if (percent > lastPercent) {
+                        progress.report({ message: `Downloading... ${percent}%`, increment: percent - lastPercent });
+                        lastPercent = percent;
+                    }
+                    return;
+                }
+                const mbBucket = Math.floor(received / BYTES_PER_MB * 10);
+                if (mbBucket !== lastMbBucket) {
+                    lastMbBucket = mbBucket;
+                    progress.report({ message: `Downloading... ${(received / BYTES_PER_MB).toFixed(1)} MB` });
+                }
+                return;
+            }
+            case 'extracting':
+                progress.report({ message: 'Extracting...' });
+                return;
+            case 'installing':
+                progress.report({ message: 'Installing...' });
+                return;
+        }
+    };
 }
