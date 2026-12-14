@@ -32,6 +32,7 @@ import {
 } from '../src/downloader.js';
 import type { InstallProgress } from '../src/downloader.js';
 import { MANIFEST_FILE_NAME } from '../src/manifest-manager.js';
+import { INSTALL_LOCK_FILE_NAME, STALE_LOCK_AGE_MS } from '../src/install-lock.js';
 
 const encode = (text: string): Uint8Array => new TextEncoder().encode(text);
 
@@ -382,6 +383,54 @@ describe('downloadALCopsAnalyzers', () => {
             expect(fs.existsSync(path.join(tempDir, 'evil.dll'))).toBe(false);
             expect(alcopsTempDirs().filter(dir => !tempDirsBefore.includes(dir))).toEqual([]);
         });
+
+    describe('install lock', () => {
+        const lockPath = (): string => path.join(binDir, INSTALL_LOCK_FILE_NAME);
+
+        it('returns locked without any request or progress while another process holds the lock', async () => {
+            // The current process is always alive, so this lock is held (as by another window)
+            const holder = { pid: process.pid, startedAt: Date.now() };
+            fs.writeFileSync(lockPath(), JSON.stringify(holder));
+            const before = snapshotBin();
+            serveNuGet();
+            const progress: InstallProgress[] = [];
+
+            const outcome = await downloadALCopsAnalyzers('1.2.3', { onProgress: p => progress.push(p) });
+
+            expect(outcome).toEqual({ kind: 'locked', version: '1.2.3', holderPid: process.pid });
+            expect(mockHttpsGet).not.toHaveBeenCalled();
+            expect(progress).toEqual([]);
+            expect(snapshotBin()).toEqual(before);
+        });
+
+        it('releases the lock after a successful install', async () => {
+            serveNuGet();
+
+            const outcome = await downloadALCopsAnalyzers('1.2.3');
+
+            expect(outcome.kind).toBe('installed');
+            expect(fs.existsSync(lockPath())).toBe(false);
+        });
+
+        it('releases the lock after a failed install', async () => {
+            serveNuGet({ published: Buffer.from('the package NuGet published') });
+
+            await expect(downloadALCopsAnalyzers('1.2.3')).rejects.toThrow('Integrity check failed');
+
+            expect(fs.existsSync(lockPath())).toBe(false);
+        });
+
+        it('takes over a stale lock and installs', async () => {
+            fs.writeFileSync(lockPath(), JSON.stringify({ pid: process.pid, startedAt: Date.now() - STALE_LOCK_AGE_MS - 60_000 }));
+            serveNuGet();
+
+            const outcome = await downloadALCopsAnalyzers('1.2.3');
+
+            expect(outcome.kind).toBe('installed');
+            expect(fs.readFileSync(path.join(binDir, 'ALCops.dll'), 'utf-8')).toBe('analyzer');
+            expect(fs.existsSync(lockPath())).toBe(false);
+        });
+    });
 
     it('installs only the files of the matching lib folder', async () => {
         nupkg = Buffer.from(zipSync({

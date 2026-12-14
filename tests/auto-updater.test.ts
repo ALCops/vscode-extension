@@ -288,6 +288,58 @@ describe('AutoUpdater', () => {
         });
     });
 
+    describe('locked by another window', () => {
+        beforeEach(() => {
+            mocks.downloadALCopsAnalyzers.mockImplementation((version: string) =>
+                Promise.resolve({ kind: 'locked', version, holderPid: 4321 }));
+        });
+
+        it('interactive: no event, no error, no reload prompt, only a status message', async () => {
+            await versionManager.setSkippedVersion('2.0.0');
+
+            const outcome = await updater.install('2.0.0', { reason: 'install command', interactive: true });
+
+            expect(outcome).toEqual({ kind: 'locked', version: '2.0.0', holderPid: 4321 });
+            expect(installedEvents).toEqual([]);
+            expect(mocks.showErrorMessage).not.toHaveBeenCalled();
+            expect(mocks.showInformationMessage).not.toHaveBeenCalled();
+            expect(mocks.showStatusMessage.mock.calls).toEqual([['ALCops: an installation is already running in another window.']]);
+            expect(versionManager.getSkippedVersion()).toBe('2.0.0');
+            expect(updater.isBusy()).toBe(false);
+        });
+
+        it('non-interactive: logged only', async () => {
+            const outcome = await updater.install('2.0.0', { reason: 'startup', interactive: false });
+
+            expect(outcome?.kind).toBe('locked');
+            expect(mocks.showStatusMessage).not.toHaveBeenCalled();
+            expect(mocks.showErrorMessage).not.toHaveBeenCalled();
+            expect(mocks.showInformationMessage).not.toHaveBeenCalled();
+            expect(updater.isBusy()).toBe(false);
+        });
+
+        it('a locked legacy pending install stops the startup chain and is cleared', async () => {
+            mocks.getLegacyPendingUpdate.mockReturnValue('1.5.0');
+            setInstalled('1.0.0', '17.0.0'); // reinstall would also be needed
+
+            await updater.performStartupChecks();
+
+            expect(downloadedVersions()).toEqual(['1.5.0']);
+            expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
+            expect(mocks.clearLegacyPendingUpdate).toHaveBeenCalledWith('/al/bin');
+        });
+
+        it('a locked reinstall stops the startup chain', async () => {
+            setInstalled('1.0.0', '17.0.0');
+
+            await updater.performStartupChecks();
+
+            expect(downloadedVersions()).toEqual(['1.0.0']);
+            expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
+            expect(installedEvents).toEqual([]);
+        });
+    });
+
     describe('progress notification', () => {
         it('shows a cancellable notification for every install, also non-interactive ones', async () => {
             await updater.install('2.0.0', { reason: 'test', interactive: false });

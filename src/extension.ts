@@ -81,7 +81,7 @@ export function activate(context: vscode.ExtensionContext) {
     //   while a prompt is open or an install is running.
     // - Run the startup checks (cleanup of replaced files, legacy pending install, reinstallation, auto-updates).
     // While an install is running, AutoUpdater refuses a second one (e.g. from a command);
-    // the installation mutex in the downloader remains a lower-level safeguard.
+    // across windows, the install lock in the analyzers folder lets only one window install at a time.
     void migrateLegacySettings();
     autoUpdater.startPeriodicChecks();
     void autoUpdater.performStartupChecks()

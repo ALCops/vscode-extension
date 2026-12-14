@@ -1,0 +1,247 @@
+import * as fs from 'fs';
+import * as path from 'path';
+import { formatError } from './utils.js';
+import { log } from './logger.js';
+
+/**
+ * Lock file in the analyzers folder, held while an install runs. Every VS Code window runs its
+ * own extension host, and all of them install into the same AL extension folder, so the lock
+ * has to work across processes: it is created exclusively (`wx`), which fails when it exists.
+ */
+export const INSTALL_LOCK_FILE_NAME = '.alcops-install.lock';
+
+/** A lock older than this counts as stale (its holder crashed or hangs) and may be taken over. */
+export const STALE_LOCK_AGE_MS = 10 * 60 * 1000;
+
+/**
+ * A lock file that cannot be parsed is normally left behind by a crash, but it can also be one
+ * that another window has just created and not written yet. Only one older than this counts as stale.
+ */
+export const UNPARSEABLE_LOCK_GRACE_MS = 5 * 1000;
+
+/** The content of the lock file. */
+export interface InstallLockInfo {
+    pid: number;
+    /** When the lock was taken, in epoch milliseconds. */
+    startedAt: number;
+}
+
+/** Only injectable so tests can control the time, the pid and which processes are alive. */
+export interface InstallLockDeps {
+    now?: () => number;
+    pid?: number;
+    isProcessAlive?: (pid: number) => boolean;
+}
+
+/** The result of {@link tryAcquireInstallLock}. `holder` is null when the lock file could not be parsed. */
+export type AcquireResult =
+    | { acquired: true; release: () => void }
+    | { acquired: false; holder: InstallLockInfo | null };
+
+/** The result of {@link withInstallLock}. */
+export type WithLockResult<T> =
+    | { acquired: true; result: T }
+    | { acquired: false; holder: InstallLockInfo | null };
+
+/** The lock info in a parsed lock file, or null when it is not valid. */
+export function parseLockInfo(value: unknown): InstallLockInfo | null {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+        return null;
+    }
+    const raw = value as Record<string, unknown>;
+    if (typeof raw.pid !== 'number' || !Number.isInteger(raw.pid) || raw.pid <= 0) {
+        return null;
+    }
+    if (typeof raw.startedAt !== 'number' || !Number.isFinite(raw.startedAt)) {
+        return null;
+    }
+    return { pid: raw.pid, startedAt: raw.startedAt };
+}
+
+/**
+ * True when the lock may be taken over: its process no longer exists, or it was taken more than
+ * {@link STALE_LOCK_AGE_MS} ago. The age is compared in both directions, so a `startedAt` far in
+ * the future (clock skew) counts as stale too.
+ */
+export function isLockStale(info: InstallLockInfo, now: number, isProcessAlive: (pid: number) => boolean): boolean {
+    return !isProcessAlive(info.pid) || Math.abs(now - info.startedAt) > STALE_LOCK_AGE_MS;
+}
+
+/**
+ * True when a process with this pid exists. `EPERM` means it exists but belongs to someone else.
+ * The current process is always alive. A pid can be reused by an unrelated process after its
+ * holder exited; the age limit of {@link isLockStale} covers that case.
+ */
+export function isProcessAlive(pid: number): boolean {
+    if (pid === process.pid) {
+        return true;
+    }
+    try {
+        process.kill(pid, 0);
+        return true;
+    } catch (error) {
+        return (error as NodeJS.ErrnoException).code === 'EPERM';
+    }
+}
+
+function errorCode(error: unknown): string | undefined {
+    return (error as NodeJS.ErrnoException | undefined)?.code;
+}
+
+/** Create the lock file exclusively. False when it already exists; other errors are thrown. */
+function tryCreateLockFile(lockPath: string, info: InstallLockInfo): boolean {
+    let fd: number;
+    try {
+        fd = fs.openSync(lockPath, 'wx');
+    } catch (error) {
+        if (errorCode(error) === 'EEXIST') {
+            return false;
+        }
+        throw error;
+    }
+    try {
+        fs.writeSync(fd, JSON.stringify(info));
+    } catch (error) {
+        fs.closeSync(fd);
+        removeLockFile(lockPath);
+        throw error;
+    }
+    fs.closeSync(fd);
+    return true;
+}
+
+/** Remove the lock file; a missing file is fine. */
+function removeLockFile(lockPath: string): void {
+    try {
+        fs.unlinkSync(lockPath);
+    } catch (error) {
+        if (errorCode(error) !== 'ENOENT') {
+            throw error;
+        }
+    }
+}
+
+type LockFileState =
+    | { state: 'missing' }
+    | { state: 'invalid'; mtimeMs: number }
+    | { state: 'valid'; info: InstallLockInfo };
+
+/** Read the lock file. Read errors other than a missing file are thrown. */
+function readLockFile(lockPath: string): LockFileState {
+    let text: string;
+    let mtimeMs: number;
+    try {
+        mtimeMs = fs.statSync(lockPath).mtimeMs;
+        text = fs.readFileSync(lockPath, 'utf-8');
+    } catch (error) {
+        if (errorCode(error) === 'ENOENT') {
+            return { state: 'missing' };
+        }
+        throw error;
+    }
+    let info: InstallLockInfo | null = null;
+    try {
+        info = parseLockInfo(JSON.parse(text));
+    } catch {
+        // Not JSON: invalid
+    }
+    return info ? { state: 'valid', info } : { state: 'invalid', mtimeMs };
+}
+
+function sameLockInfo(a: InstallLockInfo, b: InstallLockInfo): boolean {
+    return a.pid === b.pid && a.startedAt === b.startedAt;
+}
+
+/** True when the lock file still has this content (or the same invalid state). */
+function lockFileUnchanged(lockPath: string, seen: LockFileState): boolean {
+    const current = readLockFile(lockPath);
+    if (seen.state === 'valid') {
+        return current.state === 'valid' && sameLockInfo(current.info, seen.info);
+    }
+    return current.state === seen.state;
+}
+
+function describeHolder(info: InstallLockInfo): string {
+    return `pid ${info.pid}, started ${new Date(info.startedAt).toISOString()}`;
+}
+
+/**
+ * Take the install lock in `dir`, or report who holds it. A stale lock ({@link isLockStale}), or
+ * an invalid lock file older than {@link UNPARSEABLE_LOCK_GRACE_MS}, is removed and the lock is
+ * taken once more; when another process wins that race, the lock is reported as held.
+ * Other errors (e.g. `EACCES`, or `ENOENT` for a missing folder) are thrown.
+ *
+ * `release()` removes the lock file only while it still holds this lock's content, so a holder
+ * whose lock was taken over as stale never removes the new holder's lock. It never throws and
+ * may be called more than once.
+ */
+export function tryAcquireInstallLock(dir: string, deps: InstallLockDeps = {}): AcquireResult {
+    const lockPath = path.join(dir, INSTALL_LOCK_FILE_NAME);
+    const now = deps.now ?? Date.now;
+    const alive = deps.isProcessAlive ?? isProcessAlive;
+    const info: InstallLockInfo = { pid: deps.pid ?? process.pid, startedAt: now() };
+
+    const acquired = (): AcquireResult => ({ acquired: true, release: () => releaseLock(lockPath, info) });
+
+    if (tryCreateLockFile(lockPath, info)) {
+        return acquired();
+    }
+
+    const existing = readLockFile(lockPath);
+    if (existing.state === 'valid' && !isLockStale(existing.info, now(), alive)) {
+        return { acquired: false, holder: existing.info };
+    }
+    if (existing.state === 'invalid' && Math.abs(now() - existing.mtimeMs) < UNPARSEABLE_LOCK_GRACE_MS) {
+        // Possibly created by another window that has not written its content yet
+        return { acquired: false, holder: null };
+    }
+
+    if (existing.state !== 'missing') {
+        log.info(existing.state === 'valid'
+            ? `Taking over a stale install lock (${describeHolder(existing.info)}).`
+            : 'Taking over an invalid install lock.');
+        // Only remove the file this check judged stale: another window may have just replaced it
+        if (lockFileUnchanged(lockPath, existing)) {
+            removeLockFile(lockPath);
+        }
+    }
+
+    if (tryCreateLockFile(lockPath, info)) {
+        return acquired();
+    }
+    // Another window took the lock first
+    const winner = readLockFile(lockPath);
+    return { acquired: false, holder: winner.state === 'valid' ? winner.info : null };
+}
+
+function releaseLock(lockPath: string, info: InstallLockInfo): void {
+    try {
+        const current = readLockFile(lockPath);
+        if (current.state === 'missing') {
+            return;
+        }
+        if (current.state === 'valid' && sameLockInfo(current.info, info)) {
+            removeLockFile(lockPath);
+        } else {
+            log.warn('The install lock was taken over by another window; leaving it in place.');
+        }
+    } catch (error) {
+        log.warn(`Failed to release the install lock: ${formatError(error)}`);
+    }
+}
+
+/**
+ * Run `fn` while holding the install lock in `dir`, and release it afterwards, also when `fn`
+ * throws. Returns the holder without running `fn` when another process holds the lock.
+ */
+export async function withInstallLock<T>(dir: string, fn: () => Promise<T>, deps?: InstallLockDeps): Promise<WithLockResult<T>> {
+    const lock = tryAcquireInstallLock(dir, deps);
+    if (!lock.acquired) {
+        return { acquired: false, holder: lock.holder };
+    }
+    try {
+        return { acquired: true, result: await fn() };
+    } finally {
+        lock.release();
+    }
+}

@@ -11,6 +11,7 @@ import { downloadToFile, MAX_PACKAGE_BYTES } from './http.js';
 import {
     PACKAGE_NAME, assertValidPackageVersion, fetchPackageHash, getPackageDownloadUrl, nugetHeaders, verifyPackageHash,
 } from './nuget.js';
+import { withInstallLock } from './install-lock.js';
 import { log } from './logger.js';
 
 /** The most entries a package may have. */
@@ -19,35 +20,18 @@ export const MAX_ZIP_ENTRIES = 1000;
 /** The largest total uncompressed size of all entries of a package. */
 export const MAX_ZIP_TOTAL_BYTES = 200 * 1024 * 1024;
 
-class InstallationMutex {
-    private isLocked = false;
-    private queue: Array<() => void> = [];
-
-    async withLock<T>(fn: () => Promise<T>): Promise<T> {
-        if (this.isLocked) {
-            await new Promise<void>((resolve) => this.queue.push(resolve));
-        }
-        this.isLocked = true;
-        try {
-            return await fn();
-        } finally {
-            const next = this.queue.shift();
-            if (next) { next(); } else { this.isLocked = false; }
-        }
-    }
-}
-
-const installationMutex = new InstallationMutex();
-
 /**
  * Result of an install. Errors are thrown, not returned.
  * - `installed`: `reloadRequired` is true when the AL Language extension was active: its
  *   language server keeps the old analyzers loaded until the window is reloaded.
  * - `cancelled`: the download was cancelled through the signal; nothing was changed.
+ * - `locked`: another process (another VS Code window) holds the install lock; nothing was
+ *   downloaded or changed. `holderPid` is the pid in the lock file, when it could be read.
  */
 export type InstallOutcome =
     | { kind: 'installed'; version: string; reloadRequired: boolean }
-    | { kind: 'cancelled'; version: string };
+    | { kind: 'cancelled'; version: string }
+    | { kind: 'locked'; version: string; holderPid?: number };
 
 /** The steps of an install, in order. Only `downloading` can be cancelled. */
 export type InstallStep = 'downloading' | 'extracting' | 'installing';
@@ -67,31 +51,46 @@ export interface DownloadOptions {
     onProgress?: (progress: InstallProgress) => void;
 }
 
+/**
+ * Download, verify and install the given ALCops version into the AL extension's analyzers folder.
+ * Everything after the local checks runs while holding the cross-process install lock
+ * ({@link withInstallLock}), so no request is made and no progress is reported before the lock
+ * is taken. When another window holds it, nothing happens and the outcome is `locked`.
+ */
 export async function downloadALCopsAnalyzers(version: string, opts: DownloadOptions = {}): Promise<InstallOutcome> {
-    // Use mutex to ensure only one installation at a time - prevents race conditions
-    return installationMutex.withLock(() => downloadALCopsAnalyzersInternal(version, opts));
+    assertValidPackageVersion(version);
+
+    // Everything that can fail locally is checked before any network request
+    const alExtension = getALExtension();
+    if (!alExtension) {
+        throw new Error('AL extension (ms-dynamics-smb.al) is not installed');
+    }
+
+    const targetPath = resolveAnalyzersDir(alExtension.extensionPath);
+    if (!targetPath) {
+        const probed = getAnalyzersDirCandidates(alExtension.extensionPath).join(', ');
+        throw new Error(`Could not locate ${CODE_ANALYSIS_DLL} in the AL extension. Probed: ${probed}`);
+    }
+
+    const locked = await withInstallLock(targetPath, () => installWithLock(version, opts, alExtension, targetPath));
+    if (!locked.acquired) {
+        const holder = locked.holder ? `pid ${locked.holder.pid}` : 'unknown process';
+        log.info(`Not installing ALCops v${version}: another process (${holder}) holds the install lock.`);
+        return { kind: 'locked', version, holderPid: locked.holder?.pid };
+    }
+    return locked.result;
 }
 
-/**
- * Internal implementation (wrapped by mutex)
- */
-async function downloadALCopsAnalyzersInternal(version: string, opts: DownloadOptions): Promise<InstallOutcome> {
-    assertValidPackageVersion(version);
+/** The install itself; only called while holding the install lock. */
+async function installWithLock(
+    version: string,
+    opts: DownloadOptions,
+    alExtension: NonNullable<ReturnType<typeof getALExtension>>,
+    targetPath: string
+): Promise<InstallOutcome> {
     let tempDir: string | null = null;
 
     try {
-        // Everything that can fail locally is checked before any network request
-        const alExtension = getALExtension();
-        if (!alExtension) {
-            throw new Error('AL extension (ms-dynamics-smb.al) is not installed');
-        }
-
-        const targetPath = resolveAnalyzersDir(alExtension.extensionPath);
-        if (!targetPath) {
-            const probed = getAnalyzersDirCandidates(alExtension.extensionPath).join(', ');
-            throw new Error(`Could not locate ${CODE_ANALYSIS_DLL} in the AL extension. Probed: ${probed}`);
-        }
-
         // The lib folder to install is chosen from the AL extension's target framework
         const targetFramework = await getTargetFramework(targetPath);
 

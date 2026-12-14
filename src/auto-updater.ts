@@ -15,9 +15,9 @@ const SKIP_VERSION = 'Skip This Version';
 const RELOAD_WINDOW = 'Reload Window';
 
 /**
- * Result of {@link AutoUpdater.install}: the downloader's outcome (`installed`, or `cancelled`
- * when the user cancelled the download), or `busy` when the install was refused because
- * another one is still running.
+ * Result of {@link AutoUpdater.install}: the downloader's outcome (`installed`, `cancelled`
+ * when the user cancelled the download, or `locked` when another window holds the install
+ * lock), or `busy` when the install was refused because another one is still running in this window.
  */
 export type InstallResult = InstallOutcome | { kind: 'busy'; version: string };
 
@@ -90,7 +90,8 @@ export class AutoUpdater {
      * The single install path. Owns logging, the progress notification, user-facing messages
      * and the install event. Never throws: failures are logged and reported, and the method
      * returns null. Returns `busy` without downloading when another install is already running,
-     * and `cancelled` (logged only) when the user cancelled the download.
+     * `locked` without downloading when another window holds the install lock (logged, and a
+     * status message when interactive), and `cancelled` (logged only) when the user cancelled the download.
      */
     async install(version: string, opts: InstallOptions): Promise<InstallResult | null> {
         if (this.inFlightInstall) {
@@ -119,6 +120,14 @@ export class AutoUpdater {
                 (progress, token) => this.downloadWithProgress(version, progress, token));
             if (outcome.kind === 'cancelled') {
                 log.info(`Installation of ALCops v${version} was cancelled (${opts.reason}).`);
+                return outcome;
+            }
+            if (outcome.kind === 'locked') {
+                const holder = outcome.holderPid !== undefined ? ` (pid ${outcome.holderPid})` : '';
+                log.info(`Skipping ALCops v${version} install (${opts.reason}): an installation is already running in another window${holder}.`);
+                if (opts.interactive) {
+                    showStatusMessage('ALCops: an installation is already running in another window.');
+                }
                 return outcome;
             }
 
@@ -242,7 +251,8 @@ export class AutoUpdater {
     /**
      * Perform all startup checks: clean up replaced files, a legacy pending install,
      * reinstallation, and auto-updates.
-     * Any install result (installed, busy or cancelled) ends the chain; only a failed install falls through.
+     * Any install result (installed, busy, cancelled or locked) ends the chain; only a failed install falls through.
+     * After a `locked` result the manifest watcher picks up the other window's install.
      */
     async performStartupChecks(): Promise<void> {
         try {
@@ -310,7 +320,7 @@ export class AutoUpdater {
      * Install the version that an older extension version deferred to the next startup
      * (`pendingUpdate`/`pendingVersion` in the manifest). One attempt only: the fields are
      * removed afterwards whatever the result.
-     * @returns true if the install was handled (installed, busy or cancelled), so the startup
+     * @returns true if the install was handled (installed, busy, cancelled or locked), so the startup
      *          chain stops; false if there was nothing to do or the install failed
      */
     private async handleLegacyPendingUpdate(): Promise<boolean> {
@@ -336,7 +346,7 @@ export class AutoUpdater {
 
     /**
      * Handle reinstallation if needed (e.g., AL extension was updated, files are missing)
-     * @returns true if the reinstall was handled (installed, busy or cancelled), so the
+     * @returns true if the reinstall was handled (installed, busy, cancelled or locked), so the
      *          startup chain stops; false if there was nothing to do or the install failed
      */
     private async ensureValidInstallation(): Promise<boolean> {
