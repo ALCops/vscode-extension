@@ -15,6 +15,14 @@ export function initLogger(context: vscode.ExtensionContext): vscode.LogOutputCh
 }
 
 /**
+ * Reveal the "ALCops" output channel, e.g. from a "Show Log" notification button.
+ * Does nothing before {@link initLogger} has run.
+ */
+export function showLog(): void {
+    outputChannel?.show(true);
+}
+
+/**
  * Logging facade used across the extension.
  *
  * Writes to the "ALCops" output channel once {@link initLogger} has run, and

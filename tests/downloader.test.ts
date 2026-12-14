@@ -16,7 +16,7 @@ vi.mock('https', () => ({
     get: (...args: unknown[]) => mockHttpsGet(...args),
 }));
 
-import { findMatchingLibFolder, formatStagingError, parseRegistrationIndex, queryNuGetRegistration } from '../src/downloader.js';
+import { findMatchingLibFolder, formatStagingError, parseRegistrationIndex, queryLatestVersion, queryNuGetRegistration } from '../src/downloader.js';
 import type { RegistrationIndex } from '../src/downloader.js';
 
 describe('findMatchingLibFolder', () => {
@@ -424,6 +424,48 @@ describe('queryNuGetRegistration', () => {
         await queryNuGetRegistration('Test');
         const headers = capturedOpts.headers as Record<string, string>;
         expect(headers['User-Agent']).toMatch(/^NuGet VS VSIX\/\d+\.\d+\.\d+\S* \(Node\.js v\d+\.\d+\.\d+; /);
+    });
+});
+
+describe('queryLatestVersion', () => {
+    const indexBody: RegistrationIndex = {
+        items: [{
+            '@id': 'https://api.nuget.org/v3/registration5-gz-semver2/x/index.json#page/0',
+            items: ['0.2.0', '0.3.0-alpha.4', '0.3.0-beta.1'].map(version => ({
+                catalogEntry: { version, listed: true },
+                packageContent: `https://api.nuget.org/v3-flatcontainer/x/${version}/x.${version}.nupkg`,
+            })),
+        }],
+    };
+    let requestedUrls: string[];
+
+    beforeEach(() => {
+        requestedUrls = [];
+        mockHttpsGet.mockImplementation((url: unknown, _opts: unknown, cb: unknown) => {
+            requestedUrls.push(String(url));
+            (cb as (r: unknown) => void)(createMockResponse(indexBody));
+            const req = new EventEmitter();
+            return Object.assign(req, { on: vi.fn().mockReturnThis() });
+        });
+    });
+
+    afterEach(() => {
+        mockHttpsGet.mockReset();
+    });
+
+    it('queries ALCops.Analyzers by default', async () => {
+        expect(await queryLatestVersion('stable')).toBe('0.2.0');
+        expect(requestedUrls).toEqual(['https://api.nuget.org/v3/registration5-gz-semver2/alcops.analyzers/index.json']);
+    });
+
+    it('queries the given package id', async () => {
+        expect(await queryLatestVersion('alpha', 'ALCops.Mcp')).toBe('0.3.0-beta.1');
+        expect(requestedUrls).toEqual(['https://api.nuget.org/v3/registration5-gz-semver2/alcops.mcp/index.json']);
+    });
+
+    it('applies the channel filter to the given package', async () => {
+        expect(await queryLatestVersion('stable', 'ALCops.Mcp')).toBe('0.2.0');
+        expect(await queryLatestVersion('beta', 'ALCops.Mcp')).toBe('0.3.0-beta.1');
     });
 });
 

@@ -46,16 +46,17 @@ class InstallationMutex {
 const installationMutex = new InstallationMutex();
 
 /**
- * Query the latest version from NuGet based on the specified release channel
+ * Query the latest version of a package (ALCops.Analyzers by default) from NuGet based on the
+ * specified release channel
  *
  * Channel behavior:
  * - stable: Only versions without pre-release suffix (e.g., 1.0.0)
  * - beta: Stable + beta versions (e.g., 1.0.0, 1.0.0-beta.1)
  * - alpha: All versions including alpha pre-releases
  */
-export async function queryLatestVersion(channel: 'stable' | 'beta' | 'alpha'): Promise<string | null> {
+export async function queryLatestVersion(channel: 'stable' | 'beta' | 'alpha', packageId: string = PACKAGE_NAME): Promise<string | null> {
     try {
-        const registrationVersions = await queryNuGetRegistration(PACKAGE_NAME);
+        const registrationVersions = await queryNuGetRegistration(packageId);
 
         const filtered = registrationVersions
             .filter(v => v.listed)
@@ -76,7 +77,7 @@ export async function queryLatestVersion(channel: 'stable' | 'beta' | 'alpha'): 
 
         return filtered.sort((a, b) => compare(a.version, b.version)).at(-1)!.version;
     } catch (error) {
-        log.error('Error querying NuGet for latest version:', error);
+        log.error(`Error querying NuGet for the latest ${packageId} version:`, error);
         return null;
     }
 }

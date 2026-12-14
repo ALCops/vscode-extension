@@ -8,9 +8,8 @@ import { formatError, showTimedMessage } from './utils.js';
 import { log } from './logger.js';
 import { getUpdateSettings, LEGACY_SETTING_IDS, UPDATE_SETTINGS_SECTION } from './settings.js';
 import { UpdateScheduler } from './update-scheduler.js';
+import { formatUpdateMessage, showUpdatePrompt, type UpdatePromptChoice } from './update-prompt.js';
 
-const INSTALL_NOW = 'Install Now';
-const SKIP_VERSION = 'Skip This Version';
 const RELOAD_WINDOW = 'Reload Window';
 
 /**
@@ -363,14 +362,12 @@ export class AutoUpdater {
      */
     private async promptForUpdate(version: string, opts: { manual: boolean }): Promise<void> {
         const currentVersion = this.versionManager.getInstalledALCopsVersionFromManifest();
-        const message = currentVersion
-            ? `ALCops update available: ${currentVersion} → ${version}`
-            : `ALCops: Ready to install version ${version}`;
+        const message = formatUpdateMessage('ALCops', currentVersion, version);
 
-        let result: string | undefined;
+        let result: UpdatePromptChoice;
         this.openPrompts++;
         try {
-            result = await vscode.window.showInformationMessage(message, INSTALL_NOW, SKIP_VERSION);
+            result = await showUpdatePrompt(message);
         } finally {
             this.openPrompts--;
         }
@@ -379,10 +376,10 @@ export class AutoUpdater {
             log.debug(`ALCops v${version} is already installed. Ignoring the update prompt choice.`);
             return;
         }
-        if (result === INSTALL_NOW) {
+        if (result === 'install') {
             const reason = opts.manual ? 'manual update check' : 'update notification';
             await this.install(version, { reason, interactive: true });
-        } else if (result === SKIP_VERSION) {
+        } else if (result === 'skip') {
             await this.versionManager.setSkippedVersion(version);
             showTimedMessage(`ALCops v${version} will be skipped. Use "Check for Updates" to install it later.`);
         }
