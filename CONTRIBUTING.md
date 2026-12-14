@@ -136,23 +136,32 @@ sequenceDiagram
     participant MF as ManifestManager
     participant ST as FileStaging
 
-    AU->>DL: downloadALCopsAnalyzers(version)
+    Note over AU: withProgress notification "ALCops v{version}" (cancellable)
+    AU->>DL: downloadALCopsAnalyzers(version, { signal, onProgress })
     Note over DL: Acquires InstallationMutex
+    DL-->>AU: onProgress: downloading (bytes / content-length)
     DL->>NU: GET /v3-flatcontainer/alcops.analyzers/{version}/alcops.analyzers.{version}.nupkg
     NU-->>DL: .nupkg (zip)
     DL->>FS: Write to temp dir
-    DL->>DL: extractZip (fflate)
-    DL->>DL: getTargetFramework (Buffer.indexOf scan)
-    DL->>DL: findMatchingLibFolder (net8.0, netstandard2.1, ...)
-    DL->>ST: stageAndReplaceFiles (rename old files into .alcops-old, copy new ones)
-    ST->>MF: commit: writeManifest
-    alt Copy or manifest write failed
-        ST->>FS: Roll back (delete new files, rename old ones back)
-        DL-->>AU: throw Error
-    else Staged
-        DL->>ST: cleanupAsideFolders (older aside folders only)
-        DL-->>AU: installed (reloadRequired = AL extension active)
-        AU->>AU: Reload Window prompt (or success toast)
+    alt Signal aborted during the download
+        DL->>FS: Remove partial file and temp dir
+        DL-->>AU: cancelled (log line only)
+    else Downloaded
+        DL-->>AU: onProgress: extracting
+        DL->>DL: extractZip (fflate)
+        DL-->>AU: onProgress: installing
+        DL->>DL: getTargetFramework (Buffer.indexOf scan)
+        DL->>DL: findMatchingLibFolder (net8.0, netstandard2.1, ...)
+        DL->>ST: stageAndReplaceFiles (rename old files into .alcops-old, copy new ones)
+        ST->>MF: commit: writeManifest
+        alt Copy or manifest write failed
+            ST->>FS: Roll back (delete new files, rename old ones back)
+            DL-->>AU: throw Error
+        else Staged
+            DL->>ST: cleanupAsideFolders (older aside folders only)
+            DL-->>AU: installed (reloadRequired = AL extension active)
+            AU->>AU: Reload Window prompt (or status bar message)
+        end
     end
 ```
 
