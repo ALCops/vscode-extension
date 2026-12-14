@@ -1,29 +1,23 @@
-import * as http from 'http';
-import * as https from 'https';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
-import * as zlib from 'zlib';
 import { unzipSync } from 'fflate';
-import * as vscode from 'vscode';
-import { compare, prerelease, valid } from 'semver';
 import { getTargetFrameworkFromAssembly } from './dotnet-parser.js';
 import { readManifest, writeManifest, createManifest } from './manifest-manager.js';
 import { stageAndReplaceFiles, cleanupAsideFolders, type StagingResult } from './file-staging.js';
 import { getALExtension, type ExtensionPackageJson } from './al-extension-handler.js';
 import { resolveAnalyzersDir, getAnalyzersDirCandidates, CODE_ANALYSIS_DLL } from './analyzers-layout.js';
-import { formatError } from './utils.js';
+import { downloadToFile, MAX_PACKAGE_BYTES } from './http.js';
+import {
+    PACKAGE_NAME, assertValidPackageVersion, fetchPackageHash, getPackageDownloadUrl, nugetHeaders, verifyPackageHash,
+} from './nuget.js';
 import { log } from './logger.js';
 
-const PACKAGE_NAME = 'ALCops.Analyzers';
+/** The most entries a package may have. */
+export const MAX_ZIP_ENTRIES = 1000;
 
-function getUserAgent(): string {
-    const extension = vscode.extensions.getExtension('arthurvdv.alcops');
-    // packageJSON is typed `any` by VS Code. The User-Agent logic is deliberately left untouched (see AGENTS.md).
-    // eslint-disable-next-line @typescript-eslint/no-unsafe-assignment, @typescript-eslint/no-unsafe-member-access
-    const version = extension?.packageJSON?.version ?? '0.0.0';
-    return `NuGet VS VSIX/${version} (Node.js ${process.version}; ${os.type()} ${os.release()})`;
-}
+/** The largest total uncompressed size of all entries of a package. */
+export const MAX_ZIP_TOTAL_BYTES = 200 * 1024 * 1024;
 
 class InstallationMutex {
     private isLocked = false;
@@ -44,159 +38,6 @@ class InstallationMutex {
 }
 
 const installationMutex = new InstallationMutex();
-
-/**
- * Query the latest version from NuGet based on the specified release channel
- *
- * Channel behavior:
- * - stable: Only versions without pre-release suffix (e.g., 1.0.0)
- * - beta: Stable + beta versions (e.g., 1.0.0, 1.0.0-beta.1)
- * - alpha: All versions including alpha pre-releases
- */
-export async function queryLatestVersion(channel: 'stable' | 'beta' | 'alpha'): Promise<string | null> {
-    try {
-        const registrationVersions = await queryNuGetRegistration(PACKAGE_NAME);
-
-        const filtered = registrationVersions
-            .filter(v => v.listed)
-            .filter(v => valid(v.version) !== null)
-            .filter(v => {
-                const pre = prerelease(v.version);
-                switch (channel) {
-                    case 'stable': return pre === null;
-                    case 'beta': return pre === null || !pre.includes('alpha');
-                    case 'alpha': return true;
-                    default: return false;
-                }
-            });
-
-        if (filtered.length === 0) {
-            return null;
-        }
-
-        return filtered.sort((a, b) => compare(a.version, b.version)).at(-1)!.version;
-    } catch (error) {
-        log.error('Error querying NuGet for latest version:', error);
-        return null;
-    }
-}
-
-function httpsGetWithRedirects(
-    url: string,
-    callback: (response: http.IncomingMessage) => void,
-    onError: (err: Error) => void,
-    signal?: AbortSignal
-): void {
-    https.get(url, { headers: { 'User-Agent': getUserAgent() }, signal }, (response) => {
-        if (response.statusCode === 301 || response.statusCode === 302) {
-            const redirectUrl = response.headers.location;
-            if (redirectUrl) { httpsGetWithRedirects(redirectUrl, callback, onError, signal); return; }
-        }
-        callback(response);
-    }).on('error', onError);
-}
-
-export interface RegistrationVersion {
-    version: string;
-    listed: boolean;
-    packageContent: string;
-}
-
-interface RegistrationCatalogEntry {
-    version: string;
-    listed?: boolean;
-}
-
-interface RegistrationLeaf {
-    catalogEntry: RegistrationCatalogEntry;
-    packageContent: string;
-}
-
-interface RegistrationPage {
-    '@id': string;
-    items?: RegistrationLeaf[];
-}
-
-export interface RegistrationIndex {
-    items: RegistrationPage[];
-}
-
-/**
- * Fetches a URL and returns parsed JSON, handling gzip decompression when the
- * server responds with `Content-Encoding: gzip`. Used for NuGet V3 Registration
- * API requests which are always gzip-compressed in the `-gz-semver2` hive.
- */
-function fetchJsonWithGzip<T>(url: string): Promise<T> {
-    return new Promise((resolve, reject) => {
-        httpsGetWithRedirects(url, (response) => {
-            if (response.statusCode !== 200) {
-                reject(new Error(`HTTP ${response.statusCode} for ${url}`));
-                return;
-            }
-
-            const chunks: Buffer[] = [];
-            response.on('data', (chunk: Buffer) => { chunks.push(chunk); });
-            response.on('end', () => {
-                try {
-                    const buffer = Buffer.concat(chunks);
-                    const isGzip = response.headers['content-encoding'] === 'gzip';
-                    const text = isGzip ? zlib.gunzipSync(buffer).toString('utf-8') : buffer.toString('utf-8');
-                    resolve(JSON.parse(text) as T);
-                } catch (error) {
-                    reject(new Error(`Failed to parse response from ${url}: ${formatError(error)}`));
-                }
-            });
-        }, reject);
-    });
-}
-
-/**
- * Parses a NuGet V3 Registration index response into a flat list of versions.
- * Handles the nested page/leaf/catalogEntry structure. All pages must have their
- * items inlined (external pages should be resolved before calling this function).
- */
-export function parseRegistrationIndex(json: RegistrationIndex): RegistrationVersion[] {
-    const versions: RegistrationVersion[] = [];
-    for (const page of json.items) {
-        if (page.items) {
-            for (const leaf of page.items) {
-                versions.push({
-                    version: leaf.catalogEntry.version,
-                    listed: leaf.catalogEntry.listed ?? true,
-                    packageContent: leaf.packageContent,
-                });
-            }
-        }
-    }
-    return versions;
-}
-
-/**
- * Queries the NuGet V3 Registration API for package versions with metadata.
- *
- * Uses the `registration5-gz-semver2` hive which includes SemVer 2.0.0 packages
- * and provides listing status per version. The response is gzip-compressed.
- *
- * For packages with <128 versions, all page data is inlined in the index response.
- * For packages with 128+ versions, pages are external references that must be
- * fetched separately. External pages are fetched in parallel.
- */
-export async function queryNuGetRegistration(packageId: string): Promise<RegistrationVersion[]> {
-    const registrationUrl = `https://api.nuget.org/v3/registration5-gz-semver2/${packageId.toLowerCase()}/index.json`;
-    const index = await fetchJsonWithGzip<RegistrationIndex>(registrationUrl);
-
-    const externalPages = index.items.filter(page => !page.items);
-    if (externalPages.length > 0) {
-        const fetched = await Promise.all(
-            externalPages.map(page => fetchJsonWithGzip<RegistrationPage>(page['@id']))
-        );
-        for (let i = 0; i < externalPages.length; i++) {
-            externalPages[i].items = fetched[i].items;
-        }
-    }
-
-    return parseRegistrationIndex(index);
-}
 
 /**
  * Result of an install. Errors are thrown, not returned.
@@ -235,12 +76,11 @@ export async function downloadALCopsAnalyzers(version: string, opts: DownloadOpt
  * Internal implementation (wrapped by mutex)
  */
 async function downloadALCopsAnalyzersInternal(version: string, opts: DownloadOptions): Promise<InstallOutcome> {
-    const lowerPackageName = PACKAGE_NAME.toLowerCase();
-    const lowerVersion = version.toLowerCase();
-    const downloadUrl = `https://api.nuget.org/v3-flatcontainer/${lowerPackageName}/${lowerVersion}/${lowerPackageName}.${lowerVersion}.nupkg`;
+    assertValidPackageVersion(version);
     let tempDir: string | null = null;
 
     try {
+        // Everything that can fail locally is checked before any network request
         const alExtension = getALExtension();
         if (!alExtension) {
             throw new Error('AL extension (ms-dynamics-smb.al) is not installed');
@@ -252,15 +92,19 @@ async function downloadALCopsAnalyzersInternal(version: string, opts: DownloadOp
             throw new Error(`Could not locate ${CODE_ANALYSIS_DLL} in the AL extension. Probed: ${probed}`);
         }
 
-        // Download and extract to a temp directory
-        tempDir = path.join(os.tmpdir(), `alcops-temp-${Date.now()}`);
-        fs.mkdirSync(tempDir, { recursive: true });
+        // The lib folder to install is chosen from the AL extension's target framework
+        const targetFramework = await getTargetFramework(targetPath);
 
+        tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'alcops-temp-'));
         const packagePath = path.join(tempDir, `${PACKAGE_NAME}.nupkg`);
+
         opts.onProgress?.({ step: 'downloading' });
-        const result = await downloadFile(downloadUrl, packagePath, {
+        const expectedHash = await fetchPackageHash(version);
+        const result = await downloadToFile(getPackageDownloadUrl(version), packagePath, {
+            headers: nugetHeaders(),
             signal: opts.signal,
             onProgress: (bytesReceived, totalBytes) => opts.onProgress?.({ step: 'downloading', bytesReceived, totalBytes }),
+            maxBytes: MAX_PACKAGE_BYTES,
         });
         // Also covers a cancel that arrives between the end of the download and this check.
         // After this point a cancel request is ignored: the remaining steps are short and
@@ -269,29 +113,17 @@ async function downloadALCopsAnalyzersInternal(version: string, opts: DownloadOp
             return { kind: 'cancelled', version };
         }
 
+        // Nothing from the package is read before its hash matches the one NuGet publishes
+        await verifyPackageHash(packagePath, expectedHash, version);
+
         opts.onProgress?.({ step: 'extracting' });
-        const extractTempPath = path.join(tempDir, 'extracted');
-        fs.mkdirSync(extractTempPath, { recursive: true });
-        await extractZip(packagePath, extractTempPath);
+        const sourceLibPath = extractLibFolder(packagePath, path.join(tempDir, 'extracted'), targetFramework);
 
         opts.onProgress?.({ step: 'installing' });
-        // Resolve which lib folder to use based on the AL extension's target framework
-        const targetFramework = await getTargetFramework(targetPath);
-        const libFolderName = findMatchingLibFolder(extractTempPath, targetFramework);
-
-        if (!libFolderName) {
-            throw new Error(`No matching lib folder found for target framework: ${targetFramework}`);
-        }
-
-        const sourceLibPath = path.join(extractTempPath, 'lib', libFolderName);
-        if (!fs.existsSync(sourceLibPath)) {
-            throw new Error(`Source lib folder not found: ${sourceLibPath}`);
-        }
-
         // Files of the previous install that the new package no longer ships are moved aside too
-        const previousFiles = readManifest(targetPath)?.files;
+        const previousFiles = readManifest(targetPath)?.files ?? [];
         const newFiles = fs.readdirSync(sourceLibPath);
-        const staleFiles = Array.isArray(previousFiles) ? previousFiles.filter(file => !newFiles.includes(file)) : [];
+        const staleFiles = previousFiles.filter(file => !newFiles.includes(file));
 
         // The new manifest has no (legacy) pending update fields
         const manifest = createManifest(version, (alExtension.packageJSON as ExtensionPackageJson).version, targetFramework, sourceLibPath);
@@ -334,123 +166,84 @@ export function formatStagingError(result: StagingResult): string {
     return message;
 }
 
-/** Options of {@link downloadFile}. */
-export interface DownloadFileOptions {
-    /** Aborting it cancels the download and removes the partial file. */
-    signal?: AbortSignal;
-    /** Called for every received chunk. `totalBytes` is undefined without a usable `content-length`. */
-    onProgress?: (bytesReceived: number, totalBytes: number | undefined) => void;
+/**
+ * True when a zip entry name is safe to extract under `extractDir`: not empty, no NUL or `:`,
+ * not absolute (no drive letter, no leading `/` or `\`), no `.` or `..` segment (split on both
+ * `/` and `\`), and it resolves inside `extractDir`.
+ */
+export function isSafeZipEntryPath(name: string, extractDir: string): boolean {
+    if (name.length === 0 || name.includes('\0') || name.includes(':')) {
+        return false;
+    }
+    if (path.isAbsolute(name) || /^[A-Za-z]:/.test(name) || name.startsWith('/') || name.startsWith('\\')) {
+        return false;
+    }
+    if (name.split(/[/\\]/).some(segment => segment === '.' || segment === '..')) {
+        return false;
+    }
+    const root = path.resolve(extractDir);
+    return path.resolve(root, name).startsWith(root + path.sep);
+}
+
+/** The folder and file of a `lib/<folder>/<file>` entry (exactly one segment after the folder), else null. */
+function parseLibEntry(name: string): { folder: string; file: string } | null {
+    const match = /^lib\/([^/\\]+)\/([^/\\]+)$/.exec(name);
+    return match ? { folder: match[1], file: match[2] } : null;
 }
 
 /**
- * Download a file from a URL. Exported for unit tests.
+ * Extract the files of the lib folder that matches `targetFramework` into `extractDir` and
+ * return the path of the extracted folder (`<extractDir>/lib/<folder>`).
  *
- * Resolves `'cancelled'` when the signal is aborted (before or during the download), and
- * rejects on any other failure. In both cases the promise settles only after the partial
- * file has been removed.
+ * The whole package is checked first, without decompressing anything: too many entries, a too
+ * large total size, or any unsafe entry name ({@link isSafeZipEntryPath}) rejects the package
+ * and nothing is written. Then only the `lib/<folder>/<file>` entries of the chosen folder are
+ * extracted; everything else in the package is ignored.
  */
-export function downloadFile(url: string, filePath: string, opts: DownloadFileOptions = {}): Promise<'completed' | 'cancelled'> {
-    const { signal, onProgress } = opts;
-    if (signal?.aborted) {
-        return Promise.resolve('cancelled');
+export function extractLibFolder(zipPath: string, extractDir: string, targetFramework: string): string {
+    const data = new Uint8Array(fs.readFileSync(zipPath));
+
+    // Pass 1: list the entries; the filter returns false, so nothing is decompressed
+    const entries: Array<{ name: string; originalSize: number }> = [];
+    unzipSync(data, {
+        filter: (file) => {
+            if (entries.length >= MAX_ZIP_ENTRIES) {
+                throw new Error(`Refusing package with more than ${MAX_ZIP_ENTRIES} entries`);
+            }
+            entries.push({ name: file.name, originalSize: file.originalSize });
+            return false;
+        },
+    });
+
+    let totalBytes = 0;
+    for (const entry of entries) {
+        if (!isSafeZipEntryPath(entry.name, extractDir)) {
+            throw new Error(`Refusing package with an unsafe entry name: ${JSON.stringify(entry.name)}`);
+        }
+        totalBytes += entry.originalSize;
+    }
+    if (totalBytes > MAX_ZIP_TOTAL_BYTES) {
+        throw new Error(`Refusing package larger than ${MAX_ZIP_TOTAL_BYTES} bytes uncompressed`);
     }
 
-    return new Promise((resolve, reject) => {
-        const file = fs.createWriteStream(filePath);
-        let activeResponse: http.IncomingMessage | undefined;
-        // One cancel can surface several times (our abort listener, the request's AbortError,
-        // an error on the response); only the first one settles the promise.
-        let settled = false;
+    const folders = [...new Set(entries.map(entry => parseLibEntry(entry.name)?.folder).filter((folder): folder is string => folder !== undefined))];
+    const libFolder = findMatchingLibFolder(folders, targetFramework);
+    if (!libFolder) {
+        throw new Error(`No matching lib folder found for target framework: ${targetFramework}`);
+    }
 
-        const settle = (): boolean => {
-            if (settled) {
-                return false;
-            }
-            settled = true;
-            signal?.removeEventListener('abort', onAbort);
-            return true;
-        };
-
-        const fail = (err: Error): void => {
-            if (!settle()) {
-                return;
-            }
-            // Cancellation is detected through the signal, never through the error. Read it now:
-            // a cancel during the cleanup below must not turn a real failure into a cancel.
-            const cancelled = signal?.aborted === true;
-            activeResponse?.unpipe(file);
-            activeResponse?.destroy();
-            // Remove the file only once the stream has closed (an open handle blocks the delete on Windows).
-            const removeFile = (): void => fs.rm(filePath, { force: true }, () => {
-                if (cancelled) {
-                    resolve('cancelled');
-                } else {
-                    reject(err);
-                }
-            });
-            if (file.closed) {
-                removeFile();
-            } else {
-                file.once('close', removeFile);
-                file.destroy();
-            }
-        };
-
-        // Settles the promise even when the request callback never fires
-        const onAbort = (): void => fail(new Error('Download cancelled'));
-        signal?.addEventListener('abort', onAbort, { once: true });
-
-        file.on('error', fail);
-
-        httpsGetWithRedirects(url, (response) => {
-            if (settled) {
-                response.destroy();
-                return;
-            }
-            activeResponse = response;
-            if (response.statusCode !== 200) {
-                fail(new Error(`Failed to download file. Status: ${response.statusCode}`));
-                return;
-            }
-
-            const contentLength = Number(response.headers['content-length']);
-            const totalBytes = Number.isFinite(contentLength) && contentLength > 0 ? contentLength : undefined;
-            let bytesReceived = 0;
-            response.on('data', (chunk: Buffer) => {
-                bytesReceived += chunk.length;
-                onProgress?.(bytesReceived, totalBytes);
-            });
-            response.on('error', fail);
-            file.on('finish', () => file.close(() => {
-                if (settle()) {
-                    resolve('completed');
-                }
-            }));
-            response.pipe(file);
-        }, fail, signal);
-    });
-}
-
-/**
- * Extract a zip file to a directory
- */
-function extractZip(zipPath: string, extractPath: string): Promise<void> {
-    // The Promise constructor rejects with whatever the executor throws,
-    // so errors from fs and fflate propagate unchanged.
-    return new Promise((resolve) => {
-        const data = fs.readFileSync(zipPath);
-        const entries = unzipSync(new Uint8Array(data));
-        for (const [entryPath, content] of Object.entries(entries)) {
-            const destPath = path.join(extractPath, entryPath);
-            if (entryPath.endsWith('/')) {
-                fs.mkdirSync(destPath, { recursive: true });
-            } else {
-                fs.mkdirSync(path.dirname(destPath), { recursive: true });
-                fs.writeFileSync(destPath, content);
-            }
+    // Pass 2: decompress only the files directly in the chosen lib folder
+    const files = unzipSync(data, { filter: (file) => parseLibEntry(file.name)?.folder === libFolder });
+    const libPath = path.join(extractDir, 'lib', libFolder);
+    fs.mkdirSync(libPath, { recursive: true });
+    for (const [name, content] of Object.entries(files)) {
+        const entry = parseLibEntry(name);
+        if (entry?.folder !== libFolder) {
+            continue;
         }
-        resolve();
-    });
+        fs.writeFileSync(path.join(libPath, entry.file), content);
+    }
+    return libPath;
 }
 
 /**
@@ -471,17 +264,9 @@ async function getTargetFramework(dllPath: string): Promise<string> {
 }
 
 /**
- * Find the matching lib folder that corresponds to the target framework
+ * Find the lib folder (from the folder names of the package's `lib/`) that matches the target framework
  */
-export function findMatchingLibFolder(extractedPackagePath: string, targetFramework: string): string | null {
-    const libPath = path.join(extractedPackagePath, 'lib');
-
-    if (!fs.existsSync(libPath)) {
-        return null;
-    }
-
-    const folders = fs.readdirSync(libPath);
-
+export function findMatchingLibFolder(folders: string[], targetFramework: string): string | null {
     // Direct match first
     if (folders.includes(targetFramework)) {
         return targetFramework;
