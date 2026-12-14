@@ -170,6 +170,8 @@ describe('MCP server lines', () => {
         expect(formatTooltipMarkdown(notInstalledMcp, 1)).toContain('MCP server: not installed');
         expect(formatTooltipMarkdown(custom, 1)).toContain('MCP server: custom (alcops.mcp.serverPath)');
         expect(formatTooltipMarkdown(disabled, 1)).toContain('MCP server: disabled');
+        expect(formatTooltipMarkdown({ ...installed, mcpServerSource: 'unavailable' }, 1))
+            .toContain('MCP server: unavailable (VS Code has no MCP server API)');
     });
 
     it('tooltip: no MCP line without MCP state', () => {

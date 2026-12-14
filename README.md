@@ -24,8 +24,8 @@ This extension contributes the following settings:
 * `alcops.updates.checkInterval` (number): Hours between automatic update checks. Range: 1-720 hours. (default: `24`)
 * `alcops.showCodeActionProgress` (boolean): Show a progress notification while a "fix all in project/workspace" code action runs, and a summary with a Save All shortcut when it finishes. (default: `true`)
 * `alcops.mcp.enabled` (boolean): Make the ALCops MCP server available to AI agents. `false` turns off the server, its install and its notifications. (default: `true`)
-* `alcops.mcp.serverPath` (string): An `alcops-mcp` executable to use instead of the managed install, for example a local build. Skips the .NET SDK check, the install and the updates. (default: empty)
-* `alcops.mcp.devToolsPath` (string): Folder with the AL development tools for the MCP server. (default: empty, see [MCP server for AI agents](#mcp-server-for-ai-agents))
+* `alcops.mcp.serverPath` (string): An `alcops-mcp` executable to use instead of the managed install, for example a local build. Skips the .NET SDK check, the install and the updates. User settings only. (default: empty)
+* `alcops.mcp.devToolsPath` (string): Folder with the AL development tools for the MCP server. User settings only. (default: empty, see [MCP server for AI agents](#mcp-server-for-ai-agents))
 * `alcops.mcp.proxyAlmcp` (boolean): Also expose the tools of Microsoft's AL MCP server (`al_*`); `false` starts the server with `--no-proxy`. (default: `true`)
 * `alcops.mcp.additionalArgs` (string[]): Extra command-line arguments for the MCP server, appended last. (default: `[]`)
 
@@ -78,7 +78,7 @@ ALCops makes the [ALCops MCP server](https://github.com/ALCops/mcp-server) avail
 - **Install**: ALCops installs the `ALCops.Mcp` .NET tool with `dotnet tool install` into its own storage folder (`<VS Code global storage>/arthurvdv.alcops/mcp-tools`), not as a global tool. This needs the [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0); without it you get one notification per session and the server is not listed.
 - **Updates**: the MCP server follows the analyzers' update settings (`alcops.updates.mode` and `alcops.updates.channel`). The first install happens without a prompt; later updates are checked together with the analyzers, also by "ALCops: Check for Updates" and "ALCops: Install". Switching to a lower channel offers the lower version.
 - **AL development tools**, in this order: `alcops.mcp.devToolsPath` when set; else the AL Language extension's `bin` folder when it contains the compiler and `almcp` (AL Language 18 and later), in which case the server reuses the ALCops analyzers this extension installed there; else the server finds the tools itself and downloads the ALCops analyzers of your channel.
-- **Projects**: the server is only offered when the workspace contains an `app.json`. It gets every workspace folder (`--projects`) and starts in the first one.
+- **Projects**: the server is only offered, and only installed, when the workspace contains an `app.json`. It gets every workspace folder (`--projects`) and starts in the first one.
 - **Logs**: the "ALCops" output channel shows the install, the SDK check and the exact command line; VS Code's MCP output for the **ALCops** server shows the server's own log.
 - **Opt out**: set `alcops.mcp.enabled` to `false`.
 

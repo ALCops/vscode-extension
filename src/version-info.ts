@@ -104,6 +104,8 @@ function formatMcpServer(info: VersionInfo): string | null {
             return null;
         case 'disabled':
             return 'disabled';
+        case 'unavailable':
+            return 'unavailable (VS Code has no MCP server API)';
         case 'custom':
             return 'custom (alcops.mcp.serverPath)';
         case 'managed':

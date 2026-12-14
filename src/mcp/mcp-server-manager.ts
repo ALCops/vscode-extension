@@ -50,7 +50,13 @@ export type McpInstallResult = InstalledMcpTool | 'busy' | null;
 /** Options of {@link McpServerManager.install}. */
 export interface McpInstallOptions {
     reason: string;
+    /** Show the "Installing" toast; failures are reported every time unless `automatic`. */
     interactive: boolean;
+    /**
+     * An automatic update (`auto` mode): the toasts are shown, but a failure is reported only
+     * once per session (on Windows a running server makes every attempt fail).
+     */
+    automatic?: boolean;
 }
 
 /** A failed install, reported once the in-flight guard is released. */
@@ -65,7 +71,8 @@ export interface McpVersionState {
     enabled: boolean;
     /** Installed version of the managed tool; null for a custom server, when disabled or not installed. */
     serverVersion: string | null;
-    serverSource: 'managed' | 'custom' | 'disabled';
+    /** `unavailable`: this VS Code has no MCP server API (the provider could not be registered). */
+    serverSource: 'managed' | 'custom' | 'disabled' | 'unavailable';
     /** The executable that is started; null when disabled or not installed. */
     serverPath: string | null;
     /** Where the DevTools come from (see {@link describeDevToolsSource}); null when disabled. */
@@ -104,16 +111,20 @@ export class McpServerManager implements vscode.Disposable, UpdateCompanion {
     private lastLoggedSpec: string | undefined;
     /** `alcops.mcp.serverPath` value that was already reported as missing. */
     private warnedMissingServerPath: string | undefined;
+    /** False when the MCP server API is missing or the registration failed: everything is a no-op then. */
+    private readonly available: boolean;
+    /** The startup checks were skipped because the workspace had no AL project; a folder change runs them again. */
+    private startupSkippedNoProject = false;
 
     constructor(context: vscode.ExtensionContext, private readonly versionManager: VersionManager, deps: Partial<McpServerManagerDeps> = {}) {
         this.deps = { ...DEFAULT_DEPS, ...deps };
         this.toolPath = getToolPath(context.globalStorageUri.fsPath);
 
         // Registered synchronously: the contribution point can activate the extension on demand
-        context.subscriptions.push(vscode.lm.registerMcpServerDefinitionProvider(MCP_PROVIDER_ID, {
-            onDidChangeMcpServerDefinitions: this.onDidChange,
-            provideMcpServerDefinitions: token => this.provideMcpServerDefinitions(token),
-        }));
+        this.available = this.registerProvider(context);
+        if (!this.available) {
+            return;
+        }
 
         this.disposables.push(
             vscode.workspace.onDidChangeConfiguration(event => {
@@ -130,8 +141,46 @@ export class McpServerManager implements vscode.Disposable, UpdateCompanion {
                     }
                 }
             }),
-            vscode.workspace.onDidChangeWorkspaceFolders(() => this.refresh()),
+            vscode.workspace.onDidChangeWorkspaceFolders(() => {
+                this.refresh();
+                if (this.startupSkippedNoProject) {
+                    // A folder was added: it may hold an AL project now
+                    void this.performStartupChecks();
+                }
+            }),
         );
+    }
+
+    /**
+     * Register the MCP server definition provider. Never throws: a VS Code without the API
+     * (or a failing registration) only gets a warning in the log, and activation continues.
+     */
+    private registerProvider(context: vscode.ExtensionContext): boolean {
+        try {
+            // The typings say the API is always there; older or forked hosts may lack it
+            const lm = (vscode as { lm?: Partial<typeof vscode.lm> }).lm;
+            if (typeof lm?.registerMcpServerDefinitionProvider !== 'function') {
+                log.warn('This VS Code has no MCP server API (vscode.lm.registerMcpServerDefinitionProvider). The ALCops MCP server is not available.');
+                return false;
+            }
+            context.subscriptions.push(lm.registerMcpServerDefinitionProvider(MCP_PROVIDER_ID, {
+                onDidChangeMcpServerDefinitions: this.onDidChange,
+                provideMcpServerDefinitions: token => this.provideMcpServerDefinitions(token),
+            }));
+            return true;
+        } catch (error) {
+            log.warn(`Failed to register the ALCops MCP server provider: ${formatError(error)}. The ALCops MCP server is not available.`);
+            return false;
+        }
+    }
+
+    /** True when a workspace folder contains an `app.json` (an AL project). */
+    private async hasAlProject(token?: vscode.CancellationToken): Promise<boolean> {
+        if ((vscode.workspace.workspaceFolders ?? []).length === 0) {
+            return false;
+        }
+        const appJson = await vscode.workspace.findFiles('**/app.json', '**/node_modules/**', 1, token);
+        return appJson.length > 0;
     }
 
     /** True while an update prompt is open or an install is running. */
@@ -160,14 +209,10 @@ export class McpServerManager implements vscode.Disposable, UpdateCompanion {
                 return [];
             }
 
+            if (!await this.hasAlProject(token) || token.isCancellationRequested) {
+                return [];
+            }
             const folders = (vscode.workspace.workspaceFolders ?? []).map(folder => folder.uri.fsPath);
-            if (folders.length === 0) {
-                return [];
-            }
-            const appJson = await vscode.workspace.findFiles('**/app.json', '**/node_modules/**', 1, token);
-            if (appJson.length === 0 || token.isCancellationRequested) {
-                return [];
-            }
 
             const devTools = this.resolveDevTools(settings);
             const spec = buildLaunchSpec({
@@ -233,6 +278,9 @@ export class McpServerManager implements vscode.Disposable, UpdateCompanion {
      * Concurrent calls share one run.
      */
     performStartupChecks(): Promise<void> {
+        if (!this.available) {
+            return Promise.resolve();
+        }
         this.inFlightStartupChecks ??= this.runStartupChecks(false).finally(() => {
             this.inFlightStartupChecks = undefined;
         });
@@ -251,6 +299,14 @@ export class McpServerManager implements vscode.Disposable, UpdateCompanion {
                 this.refresh();
                 return;
             }
+
+            // Only AL windows detect the SDK, install the server and show notifications
+            if (!await this.hasAlProject()) {
+                this.startupSkippedNoProject = true;
+                log.debug('No app.json in the workspace. Skipping the ALCops MCP server startup checks.');
+                return;
+            }
+            this.startupSkippedNoProject = false;
 
             if (!await this.ensureSdk(interactive)) {
                 return;
@@ -311,7 +367,7 @@ export class McpServerManager implements vscode.Disposable, UpdateCompanion {
         }
         // Only now, so "Retry" is not refused as busy
         if (failure) {
-            this.notifyInstallFailed(version, failure, opts.interactive);
+            this.notifyInstallFailed(version, failure, opts.interactive && !opts.automatic);
         }
         return result;
     }
@@ -352,12 +408,40 @@ export class McpServerManager implements vscode.Disposable, UpdateCompanion {
      * (the startup checks install it), the SDK is missing, or a prompt or install is running.
      */
     async checkForUpdates(opts: { periodic: boolean; manual: boolean }): Promise<void> {
-        const settings = getMcpSettings();
-        if (!settings.enabled || settings.serverPath || this.sdkStatus?.kind === 'missing' || this.isBusy()) {
+        // A manual check reports why it did nothing; an automatic one stays silent
+        const skip = (message: string): void => {
+            if (opts.manual) {
+                showTimedMessage(message);
+            }
+        };
+        if (!this.available) {
+            skip(`${PRODUCT}: this VS Code has no MCP server API.`);
             return;
+        }
+        const settings = getMcpSettings();
+        if (!settings.enabled) {
+            skip(`${PRODUCT} is disabled (alcops.mcp.enabled).`);
+            return;
+        }
+        if (settings.serverPath) {
+            skip(`${PRODUCT}: alcops.mcp.serverPath is set, so its updates are not managed by ALCops.`);
+            return;
+        }
+        if (this.isBusy()) {
+            skip(`${PRODUCT}: an installation or update prompt is already in progress.`);
+            return;
+        }
+        if (this.sdkStatus?.kind === 'missing' || (opts.manual && this.sdkStatus === undefined)) {
+            // A manual check detects again (the SDK may have been installed since); ensureSdk reports a missing one
+            if (!opts.manual || !await this.ensureSdk(true)) {
+                return;
+            }
         }
         const installed = this.deps.readInstalledTool(this.toolPath);
         if (!installed) {
+            if (opts.manual) {
+                await this.installLatestVersion('manual update check');
+            }
             return;
         }
 
@@ -387,6 +471,7 @@ export class McpServerManager implements vscode.Disposable, UpdateCompanion {
                 await this.install(latest, {
                     reason: opts.periodic ? 'periodic automatic update' : 'automatic update',
                     interactive: true,
+                    automatic: true,
                 });
                 return;
             }
@@ -420,24 +505,32 @@ export class McpServerManager implements vscode.Disposable, UpdateCompanion {
     /** Install the latest version of the channel (`alcops.install` command). */
     async installLatest(): Promise<void> {
         const settings = getMcpSettings();
-        if (!settings.enabled || settings.serverPath) {
+        if (!this.available || !settings.enabled || settings.serverPath) {
             return;
         }
         if (!await this.ensureSdk(true)) {
             return;
         }
+        await this.installLatestVersion('install command');
+    }
+
+    /** Query the latest version of the channel and install it interactively (SDK already checked). */
+    private async installLatestVersion(reason: string): Promise<void> {
         const latest = await this.deps.queryLatestVersion(getUpdateSettings().channel, MCP_PACKAGE_ID);
         if (!latest) {
             void vscode.window.showErrorMessage('Could not determine the latest ALCops MCP server version');
             return;
         }
-        await this.install(latest, { reason: 'install command', interactive: true });
+        await this.install(latest, { reason, interactive: true });
     }
 
     /** The MCP server details for the version information. */
     getVersionState(): McpVersionState {
         const settings = getMcpSettings();
         const sdkVersion = this.sdkStatus?.kind === 'ok' ? this.sdkStatus.version : null;
+        if (!this.available) {
+            return { enabled: settings.enabled, serverVersion: null, serverSource: 'unavailable', serverPath: null, devToolsSource: null, sdkVersion };
+        }
         if (!settings.enabled) {
             return { enabled: false, serverVersion: null, serverSource: 'disabled', serverPath: null, devToolsSource: null, sdkVersion };
         }

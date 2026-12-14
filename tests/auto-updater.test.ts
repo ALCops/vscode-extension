@@ -826,12 +826,52 @@ describe('AutoUpdater companions', () => {
         expect(companion.checkForUpdates).toHaveBeenCalledWith({ periodic: false, manual: true });
     });
 
-    it('manual: does not check the companion without the AL extension', async () => {
-        mocks.getALExtension.mockReturnValue(undefined);
+    describe('without the AL extension', () => {
+        beforeEach(() => {
+            mocks.getALExtension.mockReturnValue(undefined);
+        });
 
-        await updater.checkUpdatesManually();
+        it('manual: still checks the companion, not the analyzers', async () => {
+            await updater.checkUpdatesManually();
 
-        expect(companion.checkForUpdates).not.toHaveBeenCalled();
+            expect(mocks.showInformationMessage).toHaveBeenCalledWith('ALCops requires the AL Language extension (ms-dynamics-smb.al) to be installed.');
+            expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
+            expect(companion.checkForUpdates).toHaveBeenCalledWith({ periodic: false, manual: true });
+        });
+
+        it('install command: still installs the companion, not the analyzers', async () => {
+            await updater.installLatestVersion();
+
+            expect(mocks.downloadALCopsAnalyzers).not.toHaveBeenCalled();
+            expect(companion.installLatest).toHaveBeenCalledTimes(1);
+        });
+
+        it('startup: checks only the companion and claims the check slot', async () => {
+            await updater.performStartupChecks();
+
+            expect(mocks.cleanupAsideFolders).not.toHaveBeenCalled();
+            expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
+            expect(companion.checkForUpdates).toHaveBeenCalledWith({ periodic: false, manual: false });
+            expect(versionManager.getLastCheckTime()).toBeTypeOf('number');
+        });
+
+        it('periodic: checks only the companion', async () => {
+            vi.useFakeTimers();
+            vi.spyOn(Math, 'random').mockReturnValue(0);
+            try {
+                await versionManager.setLastCheckTime();
+                updater.startPeriodicChecks();
+
+                await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000 + 1000);
+
+                expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
+                expect(companion.checkForUpdates).toHaveBeenCalledWith({ periodic: true, manual: false });
+            } finally {
+                updater.dispose();
+                vi.restoreAllMocks();
+                vi.useRealTimers();
+            }
+        });
     });
 
     it('install command: installs the companion after the analyzers', async () => {

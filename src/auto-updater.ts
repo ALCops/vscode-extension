@@ -54,7 +54,7 @@ export class AutoUpdater {
 
     /**
      * @param companions Packages whose update checks ride on this one (the MCP server). They run
-     *        after the analyzers' check, and only when the AL extension is installed.
+     *        after the analyzers' check, also without the AL extension (which only gates the analyzers).
      */
     constructor(private versionManager: VersionManager, private readonly companions: readonly UpdateCompanion[] = []) { }
 
@@ -94,10 +94,6 @@ export class AutoUpdater {
      * reinstalls stay startup-only.
      */
     private async performPeriodicCheck(): Promise<void> {
-        if (!getALExtension()) {
-            log.debug('AL extension is not installed. Skipping the periodic update check.');
-            return;
-        }
         await this.performUpdateCheck({ periodic: true });
     }
 
@@ -183,13 +179,13 @@ export class AutoUpdater {
      * companions install theirs.
      */
     async installLatestVersion(): Promise<void> {
-        if (!this.requireALExtension(true)) {
-            return;
+        if (this.requireALExtension(true)) {
+            const latestVersion = await this.resolveVersionForCommand();
+            if (latestVersion) {
+                await this.install(latestVersion, { reason: 'install command', interactive: true });
+            }
         }
-        const latestVersion = await this.resolveVersionForCommand();
-        if (latestVersion) {
-            await this.install(latestVersion, { reason: 'install command', interactive: true });
-        }
+        // The companions do not need the AL extension
         for (const companion of this.companions) {
             try {
                 await companion.installLatest();
@@ -204,10 +200,10 @@ export class AutoUpdater {
      * Ignores a skipped version.
      */
     async checkUpdatesManually(): Promise<void> {
-        if (!this.requireALExtension(true)) {
-            return;
+        if (this.requireALExtension(true)) {
+            await this.checkAnalyzersManually();
         }
-        await this.checkAnalyzersManually();
+        // The companions do not need the AL extension
         await this.runCompanionChecks({ periodic: false, manual: true });
     }
 
@@ -250,6 +246,8 @@ export class AutoUpdater {
     async performStartupChecks(): Promise<void> {
         try {
             if (!this.requireALExtension(false)) {
+                // Only the companions' update check (they do not need the AL extension)
+                await this.performUpdateCheck({ periodic: false });
                 return;
             }
 
@@ -363,6 +361,12 @@ export class AutoUpdater {
      * checks on the same claimed slot. A skipped version is never offered or auto-installed.
      */
     private async performUpdateCheck(opts: { periodic: boolean }): Promise<void> {
+        // Without the AL extension only the companions are checked
+        const checkAnalyzers = !!getALExtension();
+        if (!checkAnalyzers && this.companions.length === 0) {
+            log.debug('AL extension is not installed. Skipping the update check.');
+            return;
+        }
         if (getUpdateSettings().mode === 'manual' || !this.versionManager.shouldCheckForUpdates()) {
             return;
         }
@@ -371,10 +375,12 @@ export class AutoUpdater {
         // skip this round. A failed query then waits a full interval.
         await this.versionManager.setLastCheckTime();
 
-        try {
-            await this.checkAnalyzersUpdate(opts);
-        } catch (error) {
-            log.error('Error during the ALCops update check:', error);
+        if (checkAnalyzers) {
+            try {
+                await this.checkAnalyzersUpdate(opts);
+            } catch (error) {
+                log.error('Error during the ALCops update check:', error);
+            }
         }
         await this.runCompanionChecks({ periodic: opts.periodic, manual: false });
     }

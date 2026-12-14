@@ -12,6 +12,8 @@ const mocks = vi.hoisted(() => ({
     workspaceFolders: undefined as Array<{ uri: { fsPath: string } }> | undefined,
     findFiles: vi.fn(),
     registerProvider: vi.fn(),
+    /** `vscode.lm`; set to undefined to simulate a host without the MCP API. */
+    lm: undefined as unknown,
     showWarningMessage: vi.fn(),
     showErrorMessage: vi.fn(),
     showInformationMessage: vi.fn(),
@@ -54,7 +56,9 @@ vi.mock('vscode', () => {
             file: (fsPath: string) => ({ fsPath, scheme: 'file' }),
             parse: (value: string) => ({ toString: () => value }),
         },
-        lm: { registerMcpServerDefinitionProvider: mocks.registerProvider },
+        get lm() {
+            return mocks.lm;
+        },
         env: { openExternal: mocks.openExternal, remoteName: undefined },
         window: {
             showWarningMessage: mocks.showWarningMessage,
@@ -174,6 +178,7 @@ describe('McpServerManager', () => {
         mocks.workspaceFolders = [{ uri: { fsPath: '/src/app' } }];
         mocks.findFiles.mockResolvedValue([{ fsPath: '/src/app/app.json' }]);
         mocks.registerProvider.mockReturnValue({ dispose: vi.fn() });
+        mocks.lm = { registerMcpServerDefinitionProvider: mocks.registerProvider };
         mocks.showWarningMessage.mockResolvedValue(undefined);
         mocks.showErrorMessage.mockResolvedValue(undefined);
         mocks.showInformationMessage.mockResolvedValue(undefined);
@@ -324,7 +329,73 @@ describe('McpServerManager', () => {
         });
     });
 
+    describe('unavailable MCP API', () => {
+        it('a host without vscode.lm: logs a warning and does nothing', async () => {
+            mocks.lm = undefined;
+            const unavailable = new McpServerManager(context, versionManager, deps);
+
+            await unavailable.performStartupChecks();
+            await unavailable.checkForUpdates({ periodic: false, manual: false });
+            await unavailable.installLatest();
+
+            expect(mocks.log.warn).toHaveBeenCalledWith(expect.stringContaining('no MCP server API'));
+            expect(deps.detectSdk).not.toHaveBeenCalled();
+            expect(deps.queryLatestVersion).not.toHaveBeenCalled();
+            expect(unavailable.getVersionState()).toMatchObject({ serverSource: 'unavailable', serverVersion: null });
+        });
+
+        it('a failing registration: logs a warning instead of throwing', async () => {
+            mocks.registerProvider.mockImplementationOnce(() => { throw new Error('proposed API'); });
+            const unavailable = new McpServerManager(context, versionManager, deps);
+
+            await unavailable.performStartupChecks();
+
+            expect(mocks.log.warn).toHaveBeenCalledWith(expect.stringContaining('proposed API'));
+            expect(deps.detectSdk).not.toHaveBeenCalled();
+            expect(unavailable.getVersionState().serverSource).toBe('unavailable');
+        });
+    });
+
     describe('startup checks', () => {
+        it('does nothing in a workspace without an app.json', async () => {
+            installed = null;
+            mocks.findFiles.mockResolvedValue([]);
+            deps.detectSdk.mockResolvedValue({ kind: 'missing', reason: 'not-found', detail: 'x' });
+
+            await manager.performStartupChecks();
+
+            expect(mocks.findFiles).toHaveBeenCalledWith('**/app.json', '**/node_modules/**', 1, undefined);
+            expect(deps.detectSdk).not.toHaveBeenCalled();
+            expect(deps.installTool).not.toHaveBeenCalled();
+            expect(mocks.showWarningMessage).not.toHaveBeenCalled();
+        });
+
+        it('does nothing without workspace folders', async () => {
+            mocks.workspaceFolders = undefined;
+
+            await manager.performStartupChecks();
+
+            expect(deps.detectSdk).not.toHaveBeenCalled();
+        });
+
+        it('runs the skipped checks when a folder with an app.json is added', async () => {
+            installed = null;
+            mocks.findFiles.mockResolvedValue([]);
+            await manager.performStartupChecks();
+
+            mocks.findFiles.mockResolvedValue([{ fsPath: '/src/app/app.json' }]);
+            mocks.folderListeners.forEach(l => l());
+
+            await vi.waitFor(() => expect(deps.installTool).toHaveBeenCalled());
+        });
+
+        it('a folder change does not run the checks again when they already ran', async () => {
+            await manager.performStartupChecks();
+            mocks.folderListeners.forEach(l => l());
+
+            expect(deps.detectSdk).toHaveBeenCalledTimes(1);
+        });
+
         it('installs the latest version without a prompt when missing, even in manual mode', async () => {
             installed = null;
             mocks.config['updates.mode'] = 'manual';
@@ -416,11 +487,32 @@ describe('McpServerManager', () => {
             expect(deps.installTool).not.toHaveBeenCalled();
         });
 
-        it('skips the update check', async () => {
+        it('skips the automatic update check', async () => {
+            await manager.performStartupChecks();
+            await manager.checkForUpdates({ periodic: true, manual: false });
+
+            expect(deps.detectSdk).toHaveBeenCalledTimes(1);
+            expect(deps.queryLatestVersion).not.toHaveBeenCalled();
+        });
+
+        it('a manual check detects again and warns when still missing', async () => {
             await manager.performStartupChecks();
             await manager.checkForUpdates({ periodic: false, manual: true });
 
+            expect(deps.detectSdk).toHaveBeenCalledTimes(2);
+            expect(mocks.showWarningMessage).toHaveBeenCalledTimes(2);
             expect(deps.queryLatestVersion).not.toHaveBeenCalled();
+        });
+
+        it('a manual check continues when the SDK is there now', async () => {
+            await manager.performStartupChecks();
+            deps.detectSdk.mockResolvedValue({ kind: 'ok', version: '10.0.100' });
+            deps.queryLatestVersion.mockResolvedValue('0.3.0');
+
+            await manager.checkForUpdates({ periodic: false, manual: true });
+
+            expect(mocks.showInformationMessage).toHaveBeenCalledWith(
+                'ALCops MCP server update available: 0.2.0 → 0.3.0', 'Install Now', 'Skip This Version');
         });
     });
 
@@ -635,16 +727,60 @@ describe('McpServerManager', () => {
                 'ALCops MCP server update available: 0.3.0-alpha.5 → 0.2.0', 'Install Now', 'Skip This Version');
         });
 
-        it('skips when not installed, disabled or a custom server is used', async () => {
+        it('automatic: skips silently when not installed, disabled or a custom server is used', async () => {
             installed = null;
-            await manager.checkForUpdates({ periodic: false, manual: true });
+            await manager.checkForUpdates({ periodic: true, manual: false });
             installed = { version: '0.2.0', executable: EXE };
+            mocks.config['mcp.enabled'] = false;
+            await manager.checkForUpdates({ periodic: true, manual: false });
+            mocks.config = { 'mcp.serverPath': '/dev/alcops-mcp' };
+            await manager.checkForUpdates({ periodic: true, manual: false });
+
+            expect(deps.queryLatestVersion).not.toHaveBeenCalled();
+            expect(mocks.showTimedMessage).not.toHaveBeenCalled();
+        });
+
+        it('manual: reports why it did nothing', async () => {
             mocks.config['mcp.enabled'] = false;
             await manager.checkForUpdates({ periodic: false, manual: true });
             mocks.config = { 'mcp.serverPath': '/dev/alcops-mcp' };
             await manager.checkForUpdates({ periodic: false, manual: true });
 
             expect(deps.queryLatestVersion).not.toHaveBeenCalled();
+            expect(mocks.showTimedMessage).toHaveBeenCalledWith('ALCops MCP server is disabled (alcops.mcp.enabled).');
+            expect(mocks.showTimedMessage).toHaveBeenCalledWith('ALCops MCP server: alcops.mcp.serverPath is set, so its updates are not managed by ALCops.');
+        });
+
+        it('manual: reports a busy manager', async () => {
+            let finish: (tool: InstalledMcpTool) => void = () => { /* replaced below */ };
+            deps.installTool.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+            const running = manager.install('0.3.0', { reason: 'a', interactive: false });
+
+            await manager.checkForUpdates({ periodic: false, manual: true });
+
+            expect(mocks.showTimedMessage).toHaveBeenCalledWith('ALCops MCP server: an installation or update prompt is already in progress.');
+            finish({ version: '0.3.0', executable: EXE });
+            await running;
+        });
+
+        it('manual: installs the server when it is not installed', async () => {
+            installed = null;
+
+            await manager.checkForUpdates({ periodic: false, manual: true });
+
+            expect(deps.detectSdk).toHaveBeenCalledTimes(1);
+            expect(deps.installTool).toHaveBeenCalledWith({ version: '0.3.0', toolPath: TOOL_PATH });
+        });
+
+        it('auto: a failing automatic update is reported once per session', async () => {
+            mocks.config['updates.mode'] = 'auto';
+            deps.installTool.mockRejectedValue(new Error('Access to the path is denied.'));
+
+            await manager.checkForUpdates({ periodic: true, manual: false });
+            await manager.checkForUpdates({ periodic: true, manual: false });
+
+            expect(deps.installTool).toHaveBeenCalledTimes(2);
+            expect(mocks.showErrorMessage).toHaveBeenCalledTimes(1);
         });
     });
 
