@@ -24,6 +24,20 @@ export interface InstallOptions {
     interactive: boolean;
 }
 
+/**
+ * Another package whose updates ride on the analyzers' update check (the ALCops MCP server).
+ * The AutoUpdater calls it after its own check, on the same claimed check slot, and counts it
+ * in {@link AutoUpdater.isBusy}. Implementations must handle their own errors; a rejection is logged.
+ */
+export interface UpdateCompanion {
+    /** True while the companion has an update prompt open or an install running. */
+    isBusy(): boolean;
+    /** Check for an update and act on it following the update settings (`manual`: the command, ignores a skip). */
+    checkForUpdates(opts: { periodic: boolean; manual: boolean }): Promise<void>;
+    /** Install the latest version (the install command). */
+    installLatest(): Promise<void>;
+}
+
 export class AutoUpdater {
     private readonly _onDidInstallAnalyzers = new vscode.EventEmitter<string>();
     /** Fires with the installed version string after every successful analyzer installation. */
