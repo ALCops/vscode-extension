@@ -24,6 +24,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 - An install started while another one is running is refused instead of deploying the same files twice ([#96](https://github.com/ALCops/vscode-extension/issues/96))
 - "Check for Updates" now records the check time even when ALCops is already up to date ([#96](https://github.com/ALCops/vscode-extension/issues/96))
 - A failed install now rolls back completely, including removing files that were newly added, and analyzer files missing from the analyzers folder are reinstalled at the next startup ([#97](https://github.com/ALCops/vscode-extension/issues/97))
+- Several VS Code windows no longer install at the same time: an install lock in the AL extension's analyzers folder lets one window install while the others skip it (an install command shows "an installation is already running in another window"). A lock left behind by a crashed window is taken over after its process is gone or after 10 minutes ([#101](https://github.com/ALCops/vscode-extension/issues/101))
+- When ALCops is installed in one window, the other open windows now notice it: their status bar shows the new version, and windows with an active AL Language extension offer to reload ([#101](https://github.com/ALCops/vscode-extension/issues/101))
 
 ### Removed
 - The modal locked-files dialog with "Close Window & Relaunch" and "Install on Next Start" ([#97](https://github.com/ALCops/vscode-extension/issues/97))
