@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import { VersionManager } from './version-manager.js';
-import { queryLatestVersion, downloadALCopsAnalyzers, type InstallOutcome, type InstallProgress } from './downloader.js';
+import { downloadALCopsAnalyzers, type InstallOutcome, type InstallProgress } from './downloader.js';
+import { queryLatestVersion } from './nuget.js';
 import { getLegacyPendingUpdate, clearLegacyPendingUpdate } from './manifest-manager.js';
 import { cleanupAsideFolders } from './file-staging.js';
 import { getAnalyzersPath, getALExtension } from './al-extension-handler.js';
