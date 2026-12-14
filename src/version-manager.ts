@@ -6,6 +6,7 @@ import { getUpdateSettings } from './settings.js';
 
 const LAST_UPDATE_CHECK_KEY = 'alcops.lastUpdateCheck';
 const SKIPPED_VERSION_KEY = 'alcops.skippedVersion';
+const SKIPPED_MCP_VERSION_KEY = 'alcops.mcp.skippedVersion';
 
 export class VersionManager {
     constructor(private context: vscode.ExtensionContext) { }
@@ -44,6 +45,27 @@ export class VersionManager {
      */
     async clearSkippedVersion(): Promise<void> {
         await this.context.globalState.update(SKIPPED_VERSION_KEY, undefined);
+    }
+
+    /**
+     * Get the ALCops MCP server version the user chose to skip in the automatic update check
+     */
+    getSkippedMcpVersion(): string | undefined {
+        return this.context.globalState.get<string>(SKIPPED_MCP_VERSION_KEY);
+    }
+
+    /**
+     * Remember an ALCops MCP server version the automatic update check should no longer offer
+     */
+    async setSkippedMcpVersion(version: string): Promise<void> {
+        await this.context.globalState.update(SKIPPED_MCP_VERSION_KEY, version);
+    }
+
+    /**
+     * Forget the skipped ALCops MCP server version
+     */
+    async clearSkippedMcpVersion(): Promise<void> {
+        await this.context.globalState.update(SKIPPED_MCP_VERSION_KEY, undefined);
     }
 
     /**

@@ -13,7 +13,12 @@ vi.mock('vscode', () => ({
     },
 }));
 
-import { formatTooltipMarkdown, formatClipboardText, formatVersionBanner } from '../src/version-info.js';
+vi.mock('../src/al-extension-handler.js', () => ({
+    getALExtension: () => null,
+    getAnalyzersPath: () => null,
+}));
+
+import { formatTooltipMarkdown, formatClipboardText, formatVersionBanner, gatherVersionInfo } from '../src/version-info.js';
 import type { VersionInfo, EnvironmentInfo } from '../src/version-info.js';
 
 const env: EnvironmentInfo = {
@@ -24,7 +29,16 @@ const env: EnvironmentInfo = {
     osRelease: '10.0.26200',
 };
 
+/** No MCP state passed: the MCP lines are left out. */
+const noMcp = {
+    mcpServerVersion: null,
+    mcpServerSource: null,
+    mcpDevToolsSource: null,
+    dotnetSdkVersion: null,
+} as const;
+
 const installed: VersionInfo = {
+    ...noMcp,
     extensionVersion: '1.3.3',
     analyzersVersion: '0.9.2',
     channel: 'stable',
@@ -35,6 +49,7 @@ const installed: VersionInfo = {
 };
 
 const notInstalled: VersionInfo = {
+    ...noMcp,
     extensionVersion: '1.3.3',
     analyzersVersion: null,
     channel: 'beta',
@@ -45,6 +60,7 @@ const notInstalled: VersionInfo = {
 };
 
 const alMissing: VersionInfo = {
+    ...noMcp,
     extensionVersion: '1.3.3',
     analyzersVersion: null,
     channel: 'stable',
@@ -134,5 +150,76 @@ describe('formatVersionBanner', () => {
         expect(formatVersionBanner(alMissing)).toBe(
             'Extension v1.3.3 | ALCops.Analyzers not installed | AL Language not installed'
         );
+    });
+});
+
+describe('MCP server lines', () => {
+    const managed: VersionInfo = {
+        ...installed,
+        mcpServerVersion: '0.2.0',
+        mcpServerSource: 'managed',
+        mcpDevToolsSource: 'AL Language extension (C:\\ext\\al\\bin)',
+        dotnetSdkVersion: '10.0.100',
+    };
+    const notInstalledMcp: VersionInfo = { ...installed, mcpServerSource: 'managed', mcpDevToolsSource: 'detected by the MCP server' };
+    const custom: VersionInfo = { ...installed, mcpServerSource: 'custom', mcpDevToolsSource: 'alcops.mcp.devToolsPath (/opt/devtools)', dotnetSdkVersion: null };
+    const disabled: VersionInfo = { ...installed, mcpServerSource: 'disabled' };
+
+    it('tooltip: installed, not installed, custom, disabled', () => {
+        expect(formatTooltipMarkdown(managed, 1)).toContain('AL Language: v18.0.123456  \nMCP server: v0.2.0 (managed)\n\n');
+        expect(formatTooltipMarkdown(notInstalledMcp, 1)).toContain('MCP server: not installed');
+        expect(formatTooltipMarkdown(custom, 1)).toContain('MCP server: custom (alcops.mcp.serverPath)');
+        expect(formatTooltipMarkdown(disabled, 1)).toContain('MCP server: disabled');
+        expect(formatTooltipMarkdown({ ...installed, mcpServerSource: 'unavailable' }, 1))
+            .toContain('MCP server: unavailable (VS Code has no MCP server API)');
+    });
+
+    it('tooltip: no MCP line without MCP state', () => {
+        expect(formatTooltipMarkdown(installed, 1)).not.toContain('MCP server');
+    });
+
+    it('clipboard: adds the MCP server and .NET SDK lines last', () => {
+        expect(formatClipboardText(managed, env).split('\n').slice(-2)).toEqual([
+            'ALCops MCP server: v0.2.0 (managed); DevTools: AL Language extension (C:\\ext\\al\\bin)',
+            '.NET SDK: 10.0.100',
+        ]);
+        expect(formatClipboardText(notInstalledMcp, env)).toContain('ALCops MCP server: not installed; DevTools: detected by the MCP server');
+        expect(formatClipboardText(custom, env)).toContain('.NET SDK: not detected');
+        expect(formatClipboardText(disabled, env).split('\n').slice(-2)).toEqual([
+            'ALCops MCP server: disabled',
+            '.NET SDK: not detected',
+        ]);
+    });
+
+    it('clipboard: no MCP lines without MCP state', () => {
+        expect(formatClipboardText(installed, env)).not.toContain('MCP server');
+        expect(formatClipboardText(installed, env)).not.toContain('.NET SDK');
+    });
+
+    it('banner: appends the MCP server state', () => {
+        expect(formatVersionBanner(managed)).toBe(
+            'Extension v1.3.3 | ALCops.Analyzers v0.9.2 (stable channel) | AL Language v18.0.123456 | MCP server v0.2.0 (managed)'
+        );
+        expect(formatVersionBanner(notInstalledMcp)).toContain('| MCP server not installed');
+        expect(formatVersionBanner(disabled)).toContain('| MCP server disabled');
+    });
+
+    it('gatherVersionInfo copies the MCP state', () => {
+        const info = gatherVersionInfo({
+            enabled: true,
+            serverVersion: '0.2.0',
+            serverSource: 'managed',
+            serverPath: '/tools/alcops-mcp',
+            devToolsSource: 'detected by the MCP server',
+            sdkVersion: '10.0.100',
+        });
+
+        expect(info).toMatchObject({
+            mcpServerVersion: '0.2.0',
+            mcpServerSource: 'managed',
+            mcpDevToolsSource: 'detected by the MCP server',
+            dotnetSdkVersion: '10.0.100',
+        });
+        expect(gatherVersionInfo()).toMatchObject(noMcp);
     });
 });

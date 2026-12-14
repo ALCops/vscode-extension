@@ -262,3 +262,78 @@ export async function migrateLegacySettings(): Promise<void> {
         log.warn(`Failed to migrate the ALCops update settings: ${formatError(error)}`);
     }
 }
+
+/** Section to pass to `affectsConfiguration` for the MCP server settings. */
+export const MCP_SETTINGS_SECTION = 'alcops.mcp';
+
+/** The resolved MCP server settings (`alcops.mcp.*`). */
+export interface McpSettings {
+    /** Offer the ALCops MCP server to VS Code; false turns off the server, its install and notifications. */
+    enabled: boolean;
+    /** Executable to use instead of the managed install (skips the SDK check, install and updates). */
+    serverPath: string | undefined;
+    /** Folder with the AL development tools, passed as `--devtools-path`. */
+    devToolsPath: string | undefined;
+    /** Proxy Microsoft's `almcp` tools; false adds `--no-proxy`. */
+    proxyAlmcp: boolean;
+    /** Extra arguments appended after the ones ALCops sets. */
+    additionalArgs: string[];
+}
+
+/** Raw values of the `alcops.mcp.*` keys (unvalidated). */
+export interface RawMcpSettings {
+    enabled?: unknown;
+    serverPath?: unknown;
+    devToolsPath?: unknown;
+    proxyAlmcp?: unknown;
+    additionalArgs?: unknown;
+}
+
+export const DEFAULT_MCP_SETTINGS: Readonly<McpSettings> = {
+    enabled: true,
+    serverPath: undefined,
+    devToolsPath: undefined,
+    proxyAlmcp: true,
+    additionalArgs: [],
+};
+
+/** A trimmed, non-empty string, or undefined for anything else. */
+function toOptionalPath(value: unknown): string | undefined {
+    if (typeof value !== 'string') {
+        return undefined;
+    }
+    const trimmed = value.trim();
+    return trimmed === '' ? undefined : trimmed;
+}
+
+/**
+ * Resolve the MCP server settings: values of the wrong type fall back to the default,
+ * paths are trimmed (empty means not set), and `additionalArgs` keeps only non-empty strings.
+ */
+export function resolveMcpSettings(raw: RawMcpSettings): McpSettings {
+    return {
+        enabled: typeof raw.enabled === 'boolean' ? raw.enabled : DEFAULT_MCP_SETTINGS.enabled,
+        serverPath: toOptionalPath(raw.serverPath),
+        devToolsPath: toOptionalPath(raw.devToolsPath),
+        proxyAlmcp: typeof raw.proxyAlmcp === 'boolean' ? raw.proxyAlmcp : DEFAULT_MCP_SETTINGS.proxyAlmcp,
+        additionalArgs: Array.isArray(raw.additionalArgs)
+            ? raw.additionalArgs.filter((arg): arg is string => typeof arg === 'string' && arg.trim() !== '')
+            : [...DEFAULT_MCP_SETTINGS.additionalArgs],
+    };
+}
+
+/**
+ * The effective MCP server settings (`alcops.mcp.*`). `serverPath`, `devToolsPath` and
+ * `additionalArgs` are read from the user (Global) scope only: a workspace's
+ * `.vscode/settings.json` must not choose the executable, the DLLs or the arguments.
+ */
+export function getMcpSettings(): McpSettings {
+    const config = vscode.workspace.getConfiguration('alcops');
+    return resolveMcpSettings({
+        enabled: config.get<unknown>('mcp.enabled'),
+        serverPath: readGlobal(config, 'mcp.serverPath'),
+        devToolsPath: readGlobal(config, 'mcp.devToolsPath'),
+        proxyAlmcp: config.get<unknown>('mcp.proxyAlmcp'),
+        additionalArgs: readGlobal(config, 'mcp.additionalArgs'),
+    });
+}

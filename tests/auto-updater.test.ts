@@ -673,7 +673,7 @@ describe('AutoUpdater', () => {
             mocks.getALExtension.mockReturnValue(undefined);
         });
 
-        const message = 'ALCops requires the AL Language extension (ms-dynamics-smb.al) to be installed.';
+        const message = 'The ALCops analyzers need the AL Language extension (ms-dynamics-smb.al). Install it to use them.';
 
         it('install command shows the info message and does not download', async () => {
             await updater.installLatestVersion();
@@ -690,5 +690,233 @@ describe('AutoUpdater', () => {
             expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
             expect(mocks.downloadALCopsAnalyzers).not.toHaveBeenCalled();
         });
+    });
+});
+
+describe('AutoUpdater companions', () => {
+    let versionManager: VersionManager;
+    let updater: AutoUpdater;
+    let companion: { isBusy: ReturnType<typeof vi.fn>; checkForUpdates: ReturnType<typeof vi.fn>; installLatest: ReturnType<typeof vi.fn> };
+    /** Order of the analyzers' and the companion's steps. */
+    let order: string[];
+
+    beforeEach(() => {
+        vi.clearAllMocks();
+        mocks.config = {};
+        mocks.configListeners = [];
+        mocks.getALExtension.mockReturnValue({ extensionPath: '/al', packageJSON: { version: AL_VERSION } });
+        mocks.getAnalyzersPath.mockReturnValue('/al/bin');
+        mocks.getLegacyPendingUpdate.mockReturnValue(null);
+        mocks.verifyAnalyzerInstallation.mockReturnValue({ isValid: true, missingFiles: [] });
+        mocks.executeCommand.mockResolvedValue(undefined);
+        setInstalled('1.0.0');
+        order = [];
+        mocks.downloadALCopsAnalyzers.mockImplementation((version: string) => {
+            order.push(`analyzers install ${version}`);
+            return Promise.resolve({ kind: 'installed', version, reloadRequired: false });
+        });
+        mocks.showInformationMessage.mockImplementation((message: string) => {
+            order.push(`analyzers prompt: ${message}`);
+            return Promise.resolve(undefined);
+        });
+        mocks.queryLatestVersion.mockResolvedValue('2.0.0');
+
+        companion = {
+            isBusy: vi.fn().mockReturnValue(false),
+            checkForUpdates: vi.fn().mockImplementation((opts: unknown) => {
+                order.push(`companion check ${JSON.stringify(opts)}`);
+                return Promise.resolve();
+            }),
+            installLatest: vi.fn().mockImplementation(() => {
+                order.push('companion install');
+                return Promise.resolve();
+            }),
+        };
+
+        const context = { globalState: createGlobalState() } as unknown as vscode.ExtensionContext;
+        versionManager = new VersionManager(context);
+        updater = new AutoUpdater(versionManager, [companion]);
+    });
+
+    it('is busy while a companion is busy', () => {
+        expect(updater.isBusy()).toBe(false);
+        companion.isBusy.mockReturnValue(true);
+        expect(updater.isBusy()).toBe(true);
+    });
+
+    it('startup: checks the companion after the analyzers', async () => {
+        await updater.performStartupChecks();
+
+        expect(order).toEqual([
+            'analyzers prompt: ALCops update available: 1.0.0 → 2.0.0',
+            'companion check {"periodic":false,"manual":false}',
+        ]);
+    });
+
+    it('startup: checks the companion once after a reinstall ends the analyzers chain', async () => {
+        setInstalled('1.0.0', '17.0.0'); // AL extension changed: reinstall
+
+        await updater.performStartupChecks();
+
+        expect(order).toEqual([
+            'analyzers install 1.0.0',
+            'companion check {"periodic":false,"manual":false}',
+        ]);
+        expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
+    });
+
+    it('startup: checks the companion once after a legacy pending install', async () => {
+        mocks.getLegacyPendingUpdate.mockReturnValue('1.5.0');
+
+        await updater.performStartupChecks();
+
+        expect(order).toEqual([
+            'analyzers install 1.5.0',
+            'companion check {"periodic":false,"manual":false}',
+        ]);
+    });
+
+    it('startup: checks the companion also when the analyzers are up to date', async () => {
+        mocks.queryLatestVersion.mockResolvedValue('1.0.0');
+
+        await updater.performStartupChecks();
+
+        expect(order).toEqual(['companion check {"periodic":false,"manual":false}']);
+    });
+
+    it('does not check the companion in manual mode or before the interval passed', async () => {
+        mocks.config['updates.mode'] = 'manual';
+        await updater.performStartupChecks();
+
+        mocks.config['updates.mode'] = 'notify';
+        await versionManager.setLastCheckTime();
+        await updater.performStartupChecks();
+
+        expect(companion.checkForUpdates).not.toHaveBeenCalled();
+    });
+
+    it('periodic: passes periodic: true', async () => {
+        vi.useFakeTimers();
+        vi.spyOn(Math, 'random').mockReturnValue(0);
+        try {
+            await versionManager.setLastCheckTime();
+            updater.startPeriodicChecks();
+
+            await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000 + 1000);
+
+            expect(companion.checkForUpdates).toHaveBeenCalledWith({ periodic: true, manual: false });
+        } finally {
+            updater.dispose();
+            vi.restoreAllMocks();
+            vi.useRealTimers();
+        }
+    });
+
+    it('periodic: skips the tick while the companion is busy', async () => {
+        vi.useFakeTimers();
+        vi.spyOn(Math, 'random').mockReturnValue(0);
+        try {
+            companion.isBusy.mockReturnValue(true);
+            await versionManager.setLastCheckTime();
+            updater.startPeriodicChecks();
+
+            await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000 + 1000);
+
+            expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
+            expect(companion.checkForUpdates).not.toHaveBeenCalled();
+        } finally {
+            updater.dispose();
+            vi.restoreAllMocks();
+            vi.useRealTimers();
+        }
+    });
+
+    it('manual: checks the companion with manual: true after the analyzers prompt', async () => {
+        await updater.checkUpdatesManually();
+
+        expect(order).toEqual([
+            'analyzers prompt: ALCops update available: 1.0.0 → 2.0.0',
+            'companion check {"periodic":false,"manual":true}',
+        ]);
+    });
+
+    it('manual: checks the companion also when the analyzers are up to date', async () => {
+        mocks.queryLatestVersion.mockResolvedValue('1.0.0');
+
+        await updater.checkUpdatesManually();
+
+        expect(mocks.showTimedMessage).toHaveBeenCalledWith('ALCops is up to date (v1.0.0)');
+        expect(companion.checkForUpdates).toHaveBeenCalledWith({ periodic: false, manual: true });
+    });
+
+    describe('without the AL extension', () => {
+        beforeEach(() => {
+            mocks.getALExtension.mockReturnValue(undefined);
+        });
+
+        it('manual: still checks the companion, not the analyzers', async () => {
+            await updater.checkUpdatesManually();
+
+            expect(mocks.showInformationMessage).toHaveBeenCalledWith('The ALCops analyzers need the AL Language extension (ms-dynamics-smb.al). Install it to use them.');
+            expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
+            expect(companion.checkForUpdates).toHaveBeenCalledWith({ periodic: false, manual: true });
+        });
+
+        it('install command: still installs the companion, not the analyzers', async () => {
+            await updater.installLatestVersion();
+
+            expect(mocks.downloadALCopsAnalyzers).not.toHaveBeenCalled();
+            expect(companion.installLatest).toHaveBeenCalledTimes(1);
+        });
+
+        it('startup: checks only the companion and claims the check slot', async () => {
+            await updater.performStartupChecks();
+
+            expect(mocks.cleanupAsideFolders).not.toHaveBeenCalled();
+            expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
+            expect(companion.checkForUpdates).toHaveBeenCalledWith({ periodic: false, manual: false });
+            expect(versionManager.getLastCheckTime()).toBeTypeOf('number');
+        });
+
+        it('periodic: checks only the companion', async () => {
+            vi.useFakeTimers();
+            vi.spyOn(Math, 'random').mockReturnValue(0);
+            try {
+                await versionManager.setLastCheckTime();
+                updater.startPeriodicChecks();
+
+                await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000 + 1000);
+
+                expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
+                expect(companion.checkForUpdates).toHaveBeenCalledWith({ periodic: true, manual: false });
+            } finally {
+                updater.dispose();
+                vi.restoreAllMocks();
+                vi.useRealTimers();
+            }
+        });
+    });
+
+    it('install command: installs the companion after the analyzers', async () => {
+        await updater.installLatestVersion();
+
+        expect(order).toEqual(['analyzers install 2.0.0', 'companion install']);
+    });
+
+    it('install command: installs the companion also when the analyzers version is unknown', async () => {
+        mocks.queryLatestVersion.mockResolvedValue(null);
+
+        await updater.installLatestVersion();
+
+        expect(companion.installLatest).toHaveBeenCalledTimes(1);
+    });
+
+    it('logs a rejecting companion instead of throwing', async () => {
+        companion.checkForUpdates.mockRejectedValue(new Error('boom'));
+        companion.installLatest.mockRejectedValue(new Error('boom'));
+
+        await expect(updater.checkUpdatesManually()).resolves.toBeUndefined();
+        await expect(updater.installLatestVersion()).resolves.toBeUndefined();
+        await expect(updater.performStartupChecks()).resolves.toBeUndefined();
     });
 });

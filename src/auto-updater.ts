@@ -8,10 +8,11 @@ import { formatError, showTimedMessage } from './utils.js';
 import { log } from './logger.js';
 import { getUpdateSettings, LEGACY_SETTING_IDS, UPDATE_SETTINGS_SECTION } from './settings.js';
 import { UpdateScheduler } from './update-scheduler.js';
+import { formatUpdateMessage, showUpdatePrompt, type UpdatePromptChoice } from './update-prompt.js';
 
-const INSTALL_NOW = 'Install Now';
-const SKIP_VERSION = 'Skip This Version';
 const RELOAD_WINDOW = 'Reload Window';
+/** Shown by the commands without the AL extension; the MCP server (a companion) still proceeds. */
+const AL_EXTENSION_REQUIRED = 'The ALCops analyzers need the AL Language extension (ms-dynamics-smb.al). Install it to use them.';
 
 /**
  * Result of {@link AutoUpdater.install}: the downloader's outcome, or `busy` when the
@@ -23,6 +24,20 @@ export type InstallResult = InstallOutcome | { kind: 'busy'; version: string };
 export interface InstallOptions {
     reason: string;
     interactive: boolean;
+}
+
+/**
+ * Another package whose updates ride on the analyzers' update check (the ALCops MCP server).
+ * The AutoUpdater calls it after its own check, on the same claimed check slot, and counts it
+ * in {@link AutoUpdater.isBusy}. Implementations must handle their own errors; a rejection is logged.
+ */
+export interface UpdateCompanion {
+    /** True while the companion has an update prompt open or an install running. */
+    isBusy(): boolean;
+    /** Check for an update and act on it following the update settings (`manual`: the command, ignores a skip). */
+    checkForUpdates(opts: { periodic: boolean; manual: boolean }): Promise<void>;
+    /** Install the latest version (the install command). */
+    installLatest(): Promise<void>;
 }
 
 export class AutoUpdater {
@@ -39,14 +54,18 @@ export class AutoUpdater {
     private scheduler: UpdateScheduler | undefined;
     private disposed = false;
 
-    constructor(private versionManager: VersionManager) { }
+    /**
+     * @param companions Packages whose update checks ride on this one (the MCP server). They run
+     *        after the analyzers' check, also without the AL extension (which only gates the analyzers).
+     */
+    constructor(private versionManager: VersionManager, private readonly companions: readonly UpdateCompanion[] = []) { }
 
     /**
-     * True while an update prompt is open or an install is running.
+     * True while an update prompt is open or an install is running, here or in a companion.
      * The periodic check is skipped then, so it never opens a second prompt.
      */
     isBusy(): boolean {
-        return this.openPrompts > 0 || this.inFlightInstall !== undefined;
+        return this.openPrompts > 0 || this.inFlightInstall !== undefined || this.companions.some(c => c.isBusy());
     }
 
     /**
@@ -77,10 +96,6 @@ export class AutoUpdater {
      * reinstalls stay startup-only.
      */
     private async performPeriodicCheck(): Promise<void> {
-        if (!getALExtension()) {
-            log.debug('AL extension is not installed. Skipping the periodic update check.');
-            return;
-        }
         await this.performUpdateCheck({ periodic: true });
     }
 
@@ -162,19 +177,39 @@ export class AutoUpdater {
     }
 
     /**
-     * Install the latest version from the configured channel (install command)
+     * Install the latest version from the configured channel (install command), then let the
+     * companions install theirs.
      */
     async installLatestVersion(): Promise<void> {
-        const latestVersion = await this.resolveVersionForCommand();
-        if (latestVersion) {
-            await this.install(latestVersion, { reason: 'install command', interactive: true });
+        if (this.requireALExtension(true)) {
+            const latestVersion = await this.resolveVersionForCommand();
+            if (latestVersion) {
+                await this.install(latestVersion, { reason: 'install command', interactive: true });
+            }
+        }
+        // The companions do not need the AL extension
+        for (const companion of this.companions) {
+            try {
+                await companion.installLatest();
+            } catch (error) {
+                log.error('Install command of an update companion failed:', error);
+            }
         }
     }
 
     /**
-     * Manually check for updates (check updates command). Ignores a skipped version.
+     * Manually check for updates (check updates command), then let the companions check theirs.
+     * Ignores a skipped version.
      */
     async checkUpdatesManually(): Promise<void> {
+        if (this.requireALExtension(true)) {
+            await this.checkAnalyzersManually();
+        }
+        // The companions do not need the AL extension
+        await this.runCompanionChecks({ periodic: false, manual: true });
+    }
+
+    private async checkAnalyzersManually(): Promise<void> {
         try {
             const latestVersion = await this.resolveVersionForCommand();
             if (!latestVersion) {
@@ -194,6 +229,17 @@ export class AutoUpdater {
         }
     }
 
+    /** Run the companions' update checks one after the other; a failing companion is logged. */
+    private async runCompanionChecks(opts: { periodic: boolean; manual: boolean }): Promise<void> {
+        for (const companion of this.companions) {
+            try {
+                await companion.checkForUpdates(opts);
+            } catch (error) {
+                log.error('Update check of an update companion failed:', error);
+            }
+        }
+    }
+
     /**
      * Perform all startup checks: clean up replaced files, a legacy pending install,
      * reinstallation, and auto-updates.
@@ -202,6 +248,8 @@ export class AutoUpdater {
     async performStartupChecks(): Promise<void> {
         try {
             if (!this.requireALExtension(false)) {
+                // Only the companions' update check (they do not need the AL extension)
+                await this.performUpdateCheck({ periodic: false });
                 return;
             }
 
@@ -210,11 +258,9 @@ export class AutoUpdater {
                 cleanupAsideFolders(analyzerPath);
             }
 
-            if (await this.handleLegacyPendingUpdate()) {
-                return;
-            }
-
-            if (await this.ensureValidInstallation()) {
+            // A handled pending install or reinstall ends the analyzers' chain, not the companions' check
+            if (await this.handleLegacyPendingUpdate() || await this.ensureValidInstallation()) {
+                await this.runCompanionChecks({ periodic: false, manual: false });
                 return;
             }
 
@@ -233,7 +279,7 @@ export class AutoUpdater {
             return true;
         }
         if (interactive) {
-            void vscode.window.showInformationMessage('ALCops requires the AL Language extension (ms-dynamics-smb.al) to be installed.');
+            void vscode.window.showInformationMessage(AL_EXTENSION_REQUIRED);
         } else {
             log.info('AL extension is not installed. Skipping ALCops startup checks.');
         }
@@ -248,12 +294,9 @@ export class AutoUpdater {
     }
 
     /**
-     * Shared preamble of the commands: require the AL extension, then resolve the latest version.
+     * Shared preamble of the commands (after the AL extension check): resolve the latest version.
      */
     private async resolveVersionForCommand(): Promise<string | null> {
-        if (!this.requireALExtension(true)) {
-            return null;
-        }
         const latestVersion = await this.resolveTargetVersion();
         if (!latestVersion) {
             void vscode.window.showErrorMessage('Could not determine latest ALCops version');
@@ -314,10 +357,16 @@ export class AutoUpdater {
     }
 
     /**
-     * Perform the automatic update check, honouring the update settings.
-     * A skipped version is never offered or auto-installed.
+     * Perform the automatic update check, honouring the update settings, then the companions'
+     * checks on the same claimed slot. A skipped version is never offered or auto-installed.
      */
     private async performUpdateCheck(opts: { periodic: boolean }): Promise<void> {
+        // Without the AL extension only the companions are checked
+        const checkAnalyzers = !!getALExtension();
+        if (!checkAnalyzers && this.companions.length === 0) {
+            log.debug('AL extension is not installed. Skipping the update check.');
+            return;
+        }
         if (getUpdateSettings().mode === 'manual' || !this.versionManager.shouldCheckForUpdates()) {
             return;
         }
@@ -326,6 +375,18 @@ export class AutoUpdater {
         // skip this round. A failed query then waits a full interval.
         await this.versionManager.setLastCheckTime();
 
+        if (checkAnalyzers) {
+            try {
+                await this.checkAnalyzersUpdate(opts);
+            } catch (error) {
+                log.error('Error during the ALCops update check:', error);
+            }
+        }
+        await this.runCompanionChecks({ periodic: opts.periodic, manual: false });
+    }
+
+    /** The analyzers' part of {@link performUpdateCheck}. */
+    private async checkAnalyzersUpdate(opts: { periodic: boolean }): Promise<void> {
         const latestVersion = await this.resolveTargetVersion();
         if (!latestVersion) {
             log.info('Could not determine latest ALCops version');
@@ -363,14 +424,12 @@ export class AutoUpdater {
      */
     private async promptForUpdate(version: string, opts: { manual: boolean }): Promise<void> {
         const currentVersion = this.versionManager.getInstalledALCopsVersionFromManifest();
-        const message = currentVersion
-            ? `ALCops update available: ${currentVersion} → ${version}`
-            : `ALCops: Ready to install version ${version}`;
+        const message = formatUpdateMessage('ALCops', currentVersion, version);
 
-        let result: string | undefined;
+        let result: UpdatePromptChoice;
         this.openPrompts++;
         try {
-            result = await vscode.window.showInformationMessage(message, INSTALL_NOW, SKIP_VERSION);
+            result = await showUpdatePrompt(message);
         } finally {
             this.openPrompts--;
         }
@@ -379,10 +438,10 @@ export class AutoUpdater {
             log.debug(`ALCops v${version} is already installed. Ignoring the update prompt choice.`);
             return;
         }
-        if (result === INSTALL_NOW) {
+        if (result === 'install') {
             const reason = opts.manual ? 'manual update check' : 'update notification';
             await this.install(version, { reason, interactive: true });
-        } else if (result === SKIP_VERSION) {
+        } else if (result === 'skip') {
             await this.versionManager.setSkippedVersion(version);
             showTimedMessage(`ALCops v${version} will be skipped. Use "Check for Updates" to install it later.`);
         }
