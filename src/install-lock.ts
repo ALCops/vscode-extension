@@ -102,8 +102,17 @@ function tryCreateLockFile(lockPath: string, info: InstallLockInfo): boolean {
     try {
         fs.writeSync(fd, JSON.stringify(info));
     } catch (error) {
-        fs.closeSync(fd);
-        removeLockFile(lockPath);
+        // Clean up best effort; the write error is the one that matters
+        try {
+            fs.closeSync(fd);
+        } catch (closeError) {
+            log.debug(`Could not close the install lock file: ${formatError(closeError)}`);
+        }
+        try {
+            removeLockFile(lockPath);
+        } catch (removeError) {
+            log.warn(`Could not remove the incomplete install lock file: ${formatError(removeError)}`);
+        }
         throw error;
     }
     fs.closeSync(fd);
@@ -152,13 +161,70 @@ function sameLockInfo(a: InstallLockInfo, b: InstallLockInfo): boolean {
     return a.pid === b.pid && a.startedAt === b.startedAt;
 }
 
-/** True when the lock file still has this content (or the same invalid state). */
-function lockFileUnchanged(lockPath: string, seen: LockFileState): boolean {
-    const current = readLockFile(lockPath);
-    if (seen.state === 'valid') {
-        return current.state === 'valid' && sameLockInfo(current.info, seen.info);
+/** True for an invalid lock file that is old enough to count as stale ({@link UNPARSEABLE_LOCK_GRACE_MS}). */
+function isInvalidLockStale(mtimeMs: number, now: number): boolean {
+    return Math.abs(now - mtimeMs) >= UNPARSEABLE_LOCK_GRACE_MS;
+}
+
+/**
+ * Move the lock file judged stale (`seen`) out of the way with an atomic rename to a name unique
+ * to this attempt, so of several windows taking over the same stale lock only one succeeds (the
+ * others get `ENOENT`). The moved file is checked again: when it is not the stale lock that was
+ * judged (another window replaced it with a fresh lock in between), it is put back.
+ * @returns true when the stale lock was moved away and removed
+ */
+function takeOverStaleLock(lockPath: string, seen: LockFileState, info: InstallLockInfo, now: number): boolean {
+    const asidePath = `${lockPath}.stale-${info.pid}-${info.startedAt}`;
+    try {
+        fs.renameSync(lockPath, asidePath);
+    } catch (error) {
+        if (errorCode(error) === 'ENOENT') {
+            // Another window moved it first, or its holder released it
+            return false;
+        }
+        throw error;
     }
-    return current.state === seen.state;
+
+    const moved = readLockFile(asidePath);
+    const isJudgedStaleLock = seen.state === 'valid'
+        ? moved.state === 'valid' && sameLockInfo(moved.info, seen.info)
+        : moved.state === 'invalid' && isInvalidLockStale(moved.mtimeMs, now);
+    if (!isJudgedStaleLock) {
+        restoreLockFile(asidePath, lockPath);
+        return false;
+    }
+
+    try {
+        fs.unlinkSync(asidePath);
+    } catch (error) {
+        log.warn(`Could not remove the stale install lock ${path.basename(asidePath)}: ${formatError(error)}`);
+    }
+    return true;
+}
+
+/**
+ * Put back a lock file that was moved away by mistake. A hard link fails when a lock exists
+ * already, so it never replaces another window's lock; without hard link support the file is
+ * renamed back only while no lock exists.
+ */
+function restoreLockFile(asidePath: string, lockPath: string): void {
+    try {
+        try {
+            fs.linkSync(asidePath, lockPath);
+            fs.unlinkSync(asidePath);
+        } catch (error) {
+            if (errorCode(error) === 'EEXIST') {
+                // Another window holds the lock now; the moved lock's holder no longer counts on it
+                fs.unlinkSync(asidePath);
+            } else if (!fs.existsSync(lockPath)) {
+                fs.renameSync(asidePath, lockPath);
+            } else {
+                fs.unlinkSync(asidePath);
+            }
+        }
+    } catch (error) {
+        log.warn(`Could not restore the install lock of another window: ${formatError(error)}`);
+    }
 }
 
 function describeHolder(info: InstallLockInfo): string {
@@ -167,8 +233,9 @@ function describeHolder(info: InstallLockInfo): string {
 
 /**
  * Take the install lock in `dir`, or report who holds it. A stale lock ({@link isLockStale}), or
- * an invalid lock file older than {@link UNPARSEABLE_LOCK_GRACE_MS}, is removed and the lock is
- * taken once more; when another process wins that race, the lock is reported as held.
+ * an invalid lock file older than {@link UNPARSEABLE_LOCK_GRACE_MS}, is moved away with an atomic
+ * rename and removed ({@link takeOverStaleLock}), and the lock is taken once more; when another
+ * process wins that race, the lock is reported as held.
  * Other errors (e.g. `EACCES`, or `ENOENT` for a missing folder) are thrown.
  *
  * `release()` removes the lock file only while it still holds this lock's content, so a holder
@@ -191,7 +258,7 @@ export function tryAcquireInstallLock(dir: string, deps: InstallLockDeps = {}): 
     if (existing.state === 'valid' && !isLockStale(existing.info, now(), alive)) {
         return { acquired: false, holder: existing.info };
     }
-    if (existing.state === 'invalid' && Math.abs(now() - existing.mtimeMs) < UNPARSEABLE_LOCK_GRACE_MS) {
+    if (existing.state === 'invalid' && !isInvalidLockStale(existing.mtimeMs, now())) {
         // Possibly created by another window that has not written its content yet
         return { acquired: false, holder: null };
     }
@@ -200,10 +267,8 @@ export function tryAcquireInstallLock(dir: string, deps: InstallLockDeps = {}): 
         log.info(existing.state === 'valid'
             ? `Taking over a stale install lock (${describeHolder(existing.info)}).`
             : 'Taking over an invalid install lock.');
-        // Only remove the file this check judged stale: another window may have just replaced it
-        if (lockFileUnchanged(lockPath, existing)) {
-            removeLockFile(lockPath);
-        }
+        // When this window loses the takeover, the create below fails and reports the lock as held
+        takeOverStaleLock(lockPath, existing, info, now());
     }
 
     if (tryCreateLockFile(lockPath, info)) {

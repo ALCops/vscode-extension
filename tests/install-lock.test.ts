@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
     log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
     /** Runs instead of the real unlinkSync when set (once). */
     unlinkOverride: undefined as ((filePath: string) => void) | undefined,
+    /** Runs instead of the real renameSync when set (once). */
+    renameOverride: undefined as ((oldPath: string, newPath: string) => void) | undefined,
 }));
 
 vi.mock('vscode', () => ({}));
@@ -15,7 +17,7 @@ vi.mock('../src/logger.js', () => ({
     log: mocks.log,
 }));
 
-// Real fs, except that a test can hook into unlinkSync to simulate another window
+// Real fs, except that a test can hook into unlinkSync and renameSync to simulate another window
 vi.mock('fs', async (importOriginal) => {
     const actual = await importOriginal<typeof import('fs')>();
     return {
@@ -27,6 +29,15 @@ vi.mock('fs', async (importOriginal) => {
                 override(filePath);
             } else {
                 actual.unlinkSync(filePath);
+            }
+        },
+        renameSync: (oldPath: string, newPath: string) => {
+            const override = mocks.renameOverride;
+            mocks.renameOverride = undefined;
+            if (override) {
+                override(oldPath, newPath);
+            } else {
+                actual.renameSync(oldPath, newPath);
             }
         },
     };
@@ -94,6 +105,7 @@ describe('install lock', () => {
     beforeEach(() => {
         vi.clearAllMocks();
         mocks.unlinkOverride = undefined;
+        mocks.renameOverride = undefined;
         dir = fs.mkdtempSync(path.join(os.tmpdir(), 'alcops-lock-test-'));
         lockPath = path.join(dir, INSTALL_LOCK_FILE_NAME);
     });
@@ -196,6 +208,82 @@ describe('install lock', () => {
 
         expect(lock).toEqual({ acquired: false, holder: winner });
         expect(readLock()).toEqual(winner);
+    });
+
+    /** The files in the lock folder, to check that no `.stale-*` file is left behind. */
+    function files(): string[] {
+        return fs.readdirSync(dir).sort();
+    }
+
+    it('loses the takeover when another window moved the stale lock first, and keeps its lock', () => {
+        writeLock({ pid: OTHER_PID, startedAt: NOW });
+        const winner = { pid: 5678, startedAt: NOW + 1 };
+        // The other window renames the stale lock away and creates its own just before our rename
+        mocks.renameOverride = (oldPath) => {
+            fs.rmSync(oldPath);
+            writeLock(winner);
+            throw Object.assign(new Error('ENOENT: no such file or directory, rename'), { code: 'ENOENT' });
+        };
+
+        const lock = tryAcquireInstallLock(dir, { now: () => NOW, pid: 1234, isProcessAlive: () => false });
+
+        expect(lock).toEqual({ acquired: false, holder: winner });
+        expect(readLock()).toEqual(winner);
+        expect(files()).toEqual([INSTALL_LOCK_FILE_NAME]);
+    });
+
+    it('puts back a fresh lock that replaced the stale one before the takeover', () => {
+        writeLock({ pid: OTHER_PID, startedAt: NOW });
+        const winner = { pid: 5678, startedAt: NOW + 1 };
+        const lock = tryAcquireInstallLock(dir, {
+            now: () => NOW,
+            pid: 1234,
+            isProcessAlive: (pid) => {
+                // Another window took the stale lock over right after we read it
+                writeLock(winner);
+                return pid === winner.pid;
+            },
+        });
+
+        expect(lock).toEqual({ acquired: false, holder: winner });
+        expect(readLock()).toEqual(winner);
+        expect(files()).toEqual([INSTALL_LOCK_FILE_NAME]);
+    });
+
+    it('puts back a fresh unparseable lock that replaced the old unparseable one', () => {
+        writeLock('');
+        const old = new Date(Date.now() - 60_000);
+        fs.utimesSync(lockPath, old, old);
+        // Another window removed the old file and has just created its own, not written yet
+        mocks.renameOverride = (oldPath, newPath) => {
+            fs.rmSync(oldPath);
+            writeLock('');
+            fs.renameSync(oldPath, newPath);
+        };
+
+        const lock = tryAcquireInstallLock(dir, { pid: 1234 });
+
+        expect(lock).toEqual({ acquired: false, holder: null });
+        expect(fs.readFileSync(lockPath, 'utf-8')).toBe('');
+        expect(files()).toEqual([INSTALL_LOCK_FILE_NAME]);
+    });
+
+    it('leaves no stale file behind after a takeover', () => {
+        writeLock({ pid: OTHER_PID, startedAt: NOW });
+
+        const lock = tryAcquireInstallLock(dir, { now: () => NOW, pid: 1234, isProcessAlive: () => false });
+
+        expect(lock.acquired).toBe(true);
+        expect(files()).toEqual([INSTALL_LOCK_FILE_NAME]);
+    });
+
+    it('a leftover stale file does not block a later acquire', () => {
+        fs.writeFileSync(`${lockPath}.stale-${OTHER_PID}-${NOW}`, JSON.stringify({ pid: OTHER_PID, startedAt: NOW }));
+
+        const lock = tryAcquireInstallLock(dir, { now: () => NOW, pid: 1234 });
+
+        expect(lock.acquired).toBe(true);
+        expect(readLock()).toEqual({ pid: 1234, startedAt: NOW });
     });
 
     it('acquires when the lock disappears between the attempt and the read', () => {
