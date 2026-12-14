@@ -28,6 +28,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 ### Removed
 - The modal locked-files dialog with "Close Window & Relaunch" and "Install on Next Start" ([#97](https://github.com/ALCops/vscode-extension/issues/97))
 
+### Security
+- Every downloaded ALCops package is checked against the SHA-512 hash that NuGet publishes for it. A package without a published hash or with a different hash is not installed, and the analyzers folder stays unchanged ([#100](https://github.com/ALCops/vscode-extension/issues/100))
+- Requests to NuGet only go to `https://api.nuget.org`, also after a redirect, follow at most 5 redirects, fail after 30 seconds without data, and refuse responses and packages above a size limit ([#100](https://github.com/ALCops/vscode-extension/issues/100))
+- Only the analyzer files of the matching `lib/` folder are extracted from the package. A package with an entry that points outside the extraction folder (an absolute path or `..`), too many entries or a too large uncompressed size is refused as a whole ([#100](https://github.com/ALCops/vscode-extension/issues/100))
+- The `.alcops-manifest.json` in the analyzers folder is validated when it is read; an invalid manifest, for example with a file entry that contains a path, is ignored and leads to a reinstall ([#100](https://github.com/ALCops/vscode-extension/issues/100))
+- A version number is checked before it is used in a download URL or path, including a pending install left behind by an earlier version ([#100](https://github.com/ALCops/vscode-extension/issues/100))
+
 ## [1.5.0] - 2026-12-06
 
 ### Added
