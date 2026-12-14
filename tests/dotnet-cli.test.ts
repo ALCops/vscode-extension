@@ -153,6 +153,13 @@ describe('runCommand', () => {
         await expect(promise).rejects.toMatchObject({ name: 'CommandError', code: 'ETIMEDOUT' });
     });
 
+    it('reports too much output separately from a timeout', async () => {
+        const promise = runCommand(process.execPath, ['-e', 'process.stdout.write("x".repeat(5000))'], { timeoutMs: 10_000, maxBufferBytes: 1000 });
+
+        await expect(promise).rejects.toMatchObject({ name: 'CommandError', code: 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' });
+        await expect(promise).rejects.toThrow('more output than allowed');
+    });
+
     it('rejects with ENOENT for an unknown command', async () => {
         const promise = runCommand('alcops-command-that-does-not-exist', [], { timeoutMs: 10_000 });
 

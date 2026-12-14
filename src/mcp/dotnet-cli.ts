@@ -19,6 +19,8 @@ export interface CommandResult {
 /** Options of {@link runCommand}. */
 export interface RunOptions {
     timeoutMs: number;
+    /** Largest stdout or stderr output; more kills the process. Default 10 MB. */
+    maxBufferBytes?: number;
     cwd?: string;
     env?: NodeJS.ProcessEnv;
 }
@@ -26,7 +28,10 @@ export interface RunOptions {
 /** Runs a process without a shell. Resolves with any exit code; rejects when it cannot start or times out. */
 export type CommandRunner = (command: string, args: readonly string[], options: RunOptions) => Promise<CommandResult>;
 
-/** Error of {@link runCommand}: `code` is `ENOENT` when the command was not found, `ETIMEDOUT` on a timeout. */
+/**
+ * Error of {@link runCommand}: `code` is `ENOENT` when the command was not found, `ETIMEDOUT` on a
+ * timeout, `ERR_CHILD_PROCESS_STDIO_MAXBUFFER` when the output was too large.
+ */
 export class CommandError extends Error {
     constructor(message: string, readonly code: string | undefined) {
         super(message);
@@ -53,7 +58,7 @@ export const runCommand: CommandRunner = (command, args, options) => new Promise
         env: options.env,
         timeout: options.timeoutMs,
         windowsHide: true,
-        maxBuffer: MAX_BUFFER_BYTES,
+        maxBuffer: options.maxBufferBytes ?? MAX_BUFFER_BYTES,
         encoding: 'utf8',
     }, (error: ExecFileError | null, stdout: string, stderr: string) => {
         if (!error) {
@@ -64,7 +69,12 @@ export const runCommand: CommandRunner = (command, args, options) => new Promise
             resolve({ exitCode: error.code, stdout, stderr });
             return;
         }
-        if (error.killed && error.signal) {
+        // Also kills the process (killed is set), so check it before the timeout
+        if (error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') {
+            reject(new CommandError(`'${command}' wrote more output than allowed and was stopped.`, 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER'));
+            return;
+        }
+        if (error.code === 'ETIMEDOUT' || (error.killed && error.signal)) {
             reject(new CommandError(`'${command}' did not finish within ${options.timeoutMs / 1000} s.`, 'ETIMEDOUT'));
             return;
         }
