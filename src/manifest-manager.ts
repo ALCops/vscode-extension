@@ -42,7 +42,7 @@ export type ManifestParseResult =
     | { manifest: null; error: string };
 
 /** The placeholder older versions wrote when the installed version was not known. */
-const LEGACY_UNKNOWN_VERSION = 'unknown';
+export const LEGACY_UNKNOWN_VERSION = 'unknown';
 
 const REQUIRED_STRING_FIELDS = ['alcopsVersion', 'alExtensionVersion', 'downloadedAt', 'targetFramework'] as const;
 

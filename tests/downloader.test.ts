@@ -388,8 +388,8 @@ describe('downloadALCopsAnalyzers', () => {
         const lockPath = (): string => path.join(binDir, INSTALL_LOCK_FILE_NAME);
 
         it('returns locked without any request or progress while another process holds the lock', async () => {
-            // The current process is always alive, so this lock is held (as by another window)
-            const holder = { pid: process.pid, startedAt: Date.now() };
+            // The parent process (the test runner) is alive, so this lock is held as by another window
+            const holder = { pid: process.ppid, startedAt: Date.now() };
             fs.writeFileSync(lockPath(), JSON.stringify(holder));
             const before = snapshotBin();
             serveNuGet();
@@ -397,7 +397,7 @@ describe('downloadALCopsAnalyzers', () => {
 
             const outcome = await downloadALCopsAnalyzers('1.2.3', { onProgress: p => progress.push(p) });
 
-            expect(outcome).toEqual({ kind: 'locked', version: '1.2.3', holderPid: process.pid });
+            expect(outcome).toEqual({ kind: 'locked', version: '1.2.3', holderPid: process.ppid });
             expect(mockHttpsGet).not.toHaveBeenCalled();
             expect(progress).toEqual([]);
             expect(snapshotBin()).toEqual(before);
@@ -421,7 +421,7 @@ describe('downloadALCopsAnalyzers', () => {
         });
 
         it('takes over a stale lock and installs', async () => {
-            fs.writeFileSync(lockPath(), JSON.stringify({ pid: process.pid, startedAt: Date.now() - STALE_LOCK_AGE_MS - 60_000 }));
+            fs.writeFileSync(lockPath(), JSON.stringify({ pid: process.ppid, startedAt: Date.now() - STALE_LOCK_AGE_MS - 60_000 }));
             serveNuGet();
 
             const outcome = await downloadALCopsAnalyzers('1.2.3');

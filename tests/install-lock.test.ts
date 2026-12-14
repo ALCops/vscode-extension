@@ -46,7 +46,7 @@ vi.mock('fs', async (importOriginal) => {
 import * as fs from 'fs';
 import {
     INSTALL_LOCK_FILE_NAME, STALE_LOCK_AGE_MS, UNPARSEABLE_LOCK_GRACE_MS,
-    isLockStale, isProcessAlive, parseLockInfo, tryAcquireInstallLock, withInstallLock,
+    cleanupStaleLockFiles, isLockStale, isProcessAlive, parseLockInfo, tryAcquireInstallLock, withInstallLock,
 } from '../src/install-lock.js';
 
 const OTHER_PID = 424242;
@@ -148,12 +148,16 @@ describe('install lock', () => {
         expect(readLock()).toEqual({ pid: OTHER_PID, startedAt: NOW - 1000 });
     });
 
-    it('a lock held by the current process is not stale', () => {
-        expect(tryAcquireInstallLock(dir).acquired).toBe(true);
+    it('takes over a leftover lock of its own process, even when it is recent and the pid is alive', () => {
+        // e.g. a release that could not remove the file; installs within one process are serialized by AutoUpdater
+        writeLock({ pid: 1234, startedAt: NOW - 1000 });
 
-        const second = tryAcquireInstallLock(dir);
+        const lock = tryAcquireInstallLock(dir, { now: () => NOW, pid: 1234, isProcessAlive: () => true });
 
-        expect(second).toMatchObject({ acquired: false, holder: { pid: process.pid } });
+        expect(lock.acquired).toBe(true);
+        expect(readLock()).toEqual({ pid: 1234, startedAt: NOW });
+        expect(mocks.log.info).toHaveBeenCalledWith('Taking over this window\'s own leftover install lock.');
+        expect(files()).toEqual([INSTALL_LOCK_FILE_NAME]);
     });
 
     it('takes over a lock older than the age limit', () => {
@@ -341,6 +345,38 @@ describe('install lock', () => {
         lock.release();
 
         expect(fs.existsSync(lockPath)).toBe(true);
+    });
+
+    describe('cleanupStaleLockFiles', () => {
+        function writeStale(name: string, ageMs: number): void {
+            const filePath = path.join(dir, `${INSTALL_LOCK_FILE_NAME}.stale-${name}`);
+            fs.writeFileSync(filePath, '{}');
+            const time = new Date(Date.now() - ageMs);
+            fs.utimesSync(filePath, time, time);
+        }
+
+        it('removes stale files older than the age limit and keeps recent ones and the lock', () => {
+            writeStale('1-1', STALE_LOCK_AGE_MS + 60_000);
+            writeStale('2-2', 60_000);
+            writeLock({ pid: OTHER_PID, startedAt: 0 });
+            fs.writeFileSync(path.join(dir, 'ALCops.dll'), 'x');
+
+            cleanupStaleLockFiles(dir);
+
+            expect(files()).toEqual([INSTALL_LOCK_FILE_NAME, `${INSTALL_LOCK_FILE_NAME}.stale-2-2`, 'ALCops.dll'].sort());
+        });
+
+        it('uses the injected time', () => {
+            writeStale('1-1', 0);
+
+            cleanupStaleLockFiles(dir, { now: () => Date.now() + STALE_LOCK_AGE_MS + 60_000 });
+
+            expect(files()).toEqual([]);
+        });
+
+        it('does not throw for a missing folder', () => {
+            expect(() => cleanupStaleLockFiles(path.join(dir, 'missing'))).not.toThrow();
+        });
     });
 
     describe('withInstallLock', () => {

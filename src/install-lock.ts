@@ -255,7 +255,10 @@ export function tryAcquireInstallLock(dir: string, deps: InstallLockDeps = {}): 
     }
 
     const existing = readLockFile(lockPath);
-    if (existing.state === 'valid' && !isLockStale(existing.info, now(), alive)) {
+    // A lock with this process's own pid is a leftover (e.g. a release that could not remove the
+    // file): installs within one process are already serialized by AutoUpdater.install()
+    const ownLeftover = existing.state === 'valid' && existing.info.pid === info.pid;
+    if (existing.state === 'valid' && !ownLeftover && !isLockStale(existing.info, now(), alive)) {
         return { acquired: false, holder: existing.info };
     }
     if (existing.state === 'invalid' && !isInvalidLockStale(existing.mtimeMs, now())) {
@@ -264,9 +267,13 @@ export function tryAcquireInstallLock(dir: string, deps: InstallLockDeps = {}): 
     }
 
     if (existing.state !== 'missing') {
-        log.info(existing.state === 'valid'
-            ? `Taking over a stale install lock (${describeHolder(existing.info)}).`
-            : 'Taking over an invalid install lock.');
+        if (ownLeftover) {
+            log.info('Taking over this window\'s own leftover install lock.');
+        } else {
+            log.info(existing.state === 'valid'
+                ? `Taking over a stale install lock (${describeHolder(existing.info)}).`
+                : 'Taking over an invalid install lock.');
+        }
         // When this window loses the takeover, the create below fails and reports the lock as held
         takeOverStaleLock(lockPath, existing, info, now());
     }
@@ -292,6 +299,39 @@ function releaseLock(lockPath: string, info: InstallLockInfo): void {
         }
     } catch (error) {
         log.warn(`Failed to release the install lock: ${formatError(error)}`);
+    }
+}
+
+/** Options of {@link cleanupStaleLockFiles}; only injectable for tests. */
+export interface CleanupStaleLockDeps {
+    now?: () => number;
+}
+
+/**
+ * Best-effort removal of `.alcops-install.lock.stale-*` files that a takeover could not delete,
+ * once their mtime is more than {@link STALE_LOCK_AGE_MS} away from now (in either direction).
+ * Never throws; a missing folder is fine.
+ */
+export function cleanupStaleLockFiles(dir: string, deps: CleanupStaleLockDeps = {}): void {
+    const now = (deps.now ?? Date.now)();
+    const prefix = `${INSTALL_LOCK_FILE_NAME}.stale-`;
+    let entries: string[];
+    try {
+        entries = fs.readdirSync(dir).filter(name => name.startsWith(prefix));
+    } catch (error) {
+        log.debug(`Could not list ${dir} for stale install lock files: ${formatError(error)}`);
+        return;
+    }
+    for (const name of entries) {
+        const filePath = path.join(dir, name);
+        try {
+            if (Math.abs(now - fs.statSync(filePath).mtimeMs) > STALE_LOCK_AGE_MS) {
+                fs.unlinkSync(filePath);
+                log.debug(`Removed the stale install lock file ${name}`);
+            }
+        } catch (error) {
+            log.debug(`Could not remove the stale install lock file ${name}: ${formatError(error)}`);
+        }
     }
 }
 

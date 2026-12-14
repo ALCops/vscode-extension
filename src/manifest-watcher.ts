@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { MANIFEST_FILE_NAME, type ALCopsManifest } from './manifest-manager.js';
+import { MANIFEST_FILE_NAME, LEGACY_UNKNOWN_VERSION, type ALCopsManifest } from './manifest-manager.js';
 import { formatError } from './utils.js';
 import { log } from './logger.js';
 
@@ -12,9 +12,15 @@ export interface ManifestSnapshot {
     downloadedAt: string;
 }
 
-/** The snapshot of a manifest, or null without (a valid) one. */
+/**
+ * The snapshot of a manifest, or null without (a valid) one. A legacy manifest with the
+ * placeholder version `'unknown'` has no usable version and counts as none.
+ */
 export function snapshotOf(manifest: ALCopsManifest | null): ManifestSnapshot | null {
-    return manifest ? { alcopsVersion: manifest.alcopsVersion, downloadedAt: manifest.downloadedAt } : null;
+    if (!manifest || manifest.alcopsVersion === LEGACY_UNKNOWN_VERSION) {
+        return null;
+    }
+    return { alcopsVersion: manifest.alcopsVersion, downloadedAt: manifest.downloadedAt };
 }
 
 /**

@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
     clearLegacyPendingUpdate: vi.fn(),
     verifyAnalyzerInstallation: vi.fn(),
     cleanupAsideFolders: vi.fn(),
+    cleanupStaleLockFiles: vi.fn(),
     executeCommand: vi.fn(),
     getALExtension: vi.fn(),
     getAnalyzersPath: vi.fn(),
@@ -109,6 +110,11 @@ vi.mock('../src/manifest-manager.js', () => ({
     getLegacyPendingUpdate: mocks.getLegacyPendingUpdate,
     clearLegacyPendingUpdate: mocks.clearLegacyPendingUpdate,
     verifyAnalyzerInstallation: mocks.verifyAnalyzerInstallation,
+    LEGACY_UNKNOWN_VERSION: 'unknown',
+}));
+
+vi.mock('../src/install-lock.js', () => ({
+    cleanupStaleLockFiles: mocks.cleanupStaleLockFiles,
 }));
 
 vi.mock('../src/file-staging.js', () => ({
@@ -341,7 +347,7 @@ describe('AutoUpdater', () => {
             expect(updater.isBusy()).toBe(false);
         });
 
-        it('a locked legacy pending install stops the startup chain and is cleared', async () => {
+        it('a locked legacy pending install stops the startup chain and keeps the pending fields', async () => {
             mocks.getLegacyPendingUpdate.mockReturnValue('1.5.0');
             setInstalled('1.0.0', '17.0.0'); // reinstall would also be needed
 
@@ -349,7 +355,8 @@ describe('AutoUpdater', () => {
 
             expect(downloadedVersions()).toEqual(['1.5.0']);
             expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
-            expect(mocks.clearLegacyPendingUpdate).toHaveBeenCalledWith('/al/bin');
+            // Clearing would rewrite the manifest outside the lock while the other window installs
+            expect(mocks.clearLegacyPendingUpdate).not.toHaveBeenCalled();
         });
 
         it('a locked reinstall stops the startup chain', async () => {
@@ -623,6 +630,17 @@ describe('AutoUpdater', () => {
             expect(mocks.getLegacyPendingUpdate).toHaveBeenCalled();
         });
 
+        it('removes leftover stale lock files with the cleanup', async () => {
+            mocks.getLegacyPendingUpdate.mockImplementation(() => {
+                expect(mocks.cleanupStaleLockFiles).toHaveBeenCalledWith('/al/bin');
+                return null;
+            });
+
+            await updater.performStartupChecks();
+
+            expect(mocks.cleanupStaleLockFiles).toHaveBeenCalledTimes(1);
+        });
+
         it('only runs the legacy pending install when it succeeds, then clears it', async () => {
             mocks.getLegacyPendingUpdate.mockReturnValue('1.5.0');
             setInstalled('1.0.0', '17.0.0'); // reinstall would also be needed
@@ -722,7 +740,8 @@ describe('AutoUpdater', () => {
             expect(mocks.downloadALCopsAnalyzers).toHaveBeenCalledTimes(1);
             expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
             expect(mocks.showStatusMessage).not.toHaveBeenCalled();
-            expect(mocks.clearLegacyPendingUpdate).toHaveBeenCalledWith('/al/bin');
+            // The install did not run: the pending fields stay for the next startup
+            expect(mocks.clearLegacyPendingUpdate).not.toHaveBeenCalled();
 
             finish({ kind: 'installed', version: '2.0.0', reloadRequired: false });
             await running;

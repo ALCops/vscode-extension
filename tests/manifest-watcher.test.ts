@@ -62,6 +62,10 @@ describe('snapshotOf', () => {
     it('is null without a manifest', () => {
         expect(snapshotOf(null)).toBeNull();
     });
+
+    it('is null for the legacy placeholder version', () => {
+        expect(snapshotOf({ ...V1, alcopsVersion: 'unknown', alExtensionVersion: '18.0.0', targetFramework: 'net8.0', files: [] })).toBeNull();
+    });
 });
 
 describe('isExternalInstall', () => {

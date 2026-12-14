@@ -4,6 +4,7 @@ import { downloadALCopsAnalyzers, type InstallOutcome, type InstallProgress } fr
 import { queryLatestVersion } from './nuget.js';
 import { getLegacyPendingUpdate, clearLegacyPendingUpdate, readManifest } from './manifest-manager.js';
 import { cleanupAsideFolders } from './file-staging.js';
+import { cleanupStaleLockFiles } from './install-lock.js';
 import { getAnalyzersPath, getALExtension } from './al-extension-handler.js';
 import { formatError, showStatusMessage } from './utils.js';
 import { log } from './logger.js';
@@ -305,6 +306,7 @@ export class AutoUpdater {
             const analyzerPath = getAnalyzersPath();
             if (analyzerPath) {
                 cleanupAsideFolders(analyzerPath);
+                cleanupStaleLockFiles(analyzerPath);
             }
 
             if (await this.handleLegacyPendingUpdate()) {
@@ -361,7 +363,9 @@ export class AutoUpdater {
     /**
      * Install the version that an older extension version deferred to the next startup
      * (`pendingUpdate`/`pendingVersion` in the manifest). One attempt only: the fields are
-     * removed afterwards whatever the result.
+     * removed after the install ran (installed, cancelled or failed). When it did not run
+     * (`busy`, or `locked` by another window) they stay: removing them rewrites the manifest
+     * outside the install lock and could overwrite the one another window is writing.
      * @returns true if the install was handled (installed, busy, cancelled or locked), so the startup
      *          chain stops; false if there was nothing to do or the install failed
      */
@@ -378,12 +382,12 @@ export class AutoUpdater {
             return false;
         }
 
-        try {
-            const result = await this.install(pendingVersion, { reason: 'legacy pending installation', interactive: false });
-            return result !== null;
-        } finally {
+        // install() never rejects
+        const result = await this.install(pendingVersion, { reason: 'legacy pending installation', interactive: false });
+        if (result?.kind !== 'busy' && result?.kind !== 'locked') {
             clearLegacyPendingUpdate(analyzerPath);
         }
+        return result !== null;
     }
 
     /**
