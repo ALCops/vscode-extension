@@ -58,7 +58,7 @@ The ALCops extension simplifies analyzer management through an automated lifecyc
    - Notifies you when updates are available (`notify-only`)
    - Waits for your manual command to update (`manual`)
 
-5. **Pending Installation Check**: The extension checks if there's a pending installation from a previous update. If found, it completes the installation and notifies you upon success.
+5. **Installing while AL is running**: The AL Language extension keeps the analyzer files in use, so ALCops moves the old files aside (into `.alcops-old`, cleaned up on a later start) and puts the new ones in place. Reload the window when prompted to activate the new version; other open windows with an AL project need a reload too.
 
 6. **User Control**: You can manually check for updates or trigger installation at any time using the ALCops commands in the VS Code command palette.
 

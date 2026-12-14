@@ -10,7 +10,11 @@ const mocks = vi.hoisted(() => ({
     queryLatestVersion: vi.fn(),
     downloadALCopsAnalyzers: vi.fn(),
     readManifest: vi.fn(),
-    getPendingUpdate: vi.fn(),
+    getLegacyPendingUpdate: vi.fn(),
+    clearLegacyPendingUpdate: vi.fn(),
+    verifyAnalyzerInstallation: vi.fn(),
+    cleanupAsideFolders: vi.fn(),
+    executeCommand: vi.fn(),
     getALExtension: vi.fn(),
     getAnalyzersPath: vi.fn(),
     showTimedMessage: vi.fn(),
@@ -33,6 +37,7 @@ vi.mock('vscode', () => {
     return {
         EventEmitter,
         ProgressLocation: { Notification: 15 },
+        commands: { executeCommand: mocks.executeCommand },
         window: {
             showInformationMessage: mocks.showInformationMessage,
             showErrorMessage: mocks.showErrorMessage,
@@ -58,7 +63,13 @@ vi.mock('../src/downloader.js', () => ({
 
 vi.mock('../src/manifest-manager.js', () => ({
     readManifest: mocks.readManifest,
-    getPendingUpdate: mocks.getPendingUpdate,
+    getLegacyPendingUpdate: mocks.getLegacyPendingUpdate,
+    clearLegacyPendingUpdate: mocks.clearLegacyPendingUpdate,
+    verifyAnalyzerInstallation: mocks.verifyAnalyzerInstallation,
+}));
+
+vi.mock('../src/file-staging.js', () => ({
+    cleanupAsideFolders: mocks.cleanupAsideFolders,
 }));
 
 vi.mock('../src/al-extension-handler.js', () => ({
@@ -118,8 +129,10 @@ describe('AutoUpdater', () => {
         mocks.configListeners = [];
         mocks.getALExtension.mockReturnValue({ extensionPath: '/al', packageJSON: { version: AL_VERSION } });
         mocks.getAnalyzersPath.mockReturnValue('/al/bin');
-        mocks.getPendingUpdate.mockReturnValue(null);
-        mocks.downloadALCopsAnalyzers.mockImplementation((version: string) => Promise.resolve({ kind: 'installed', version }));
+        mocks.getLegacyPendingUpdate.mockReturnValue(null);
+        mocks.verifyAnalyzerInstallation.mockReturnValue({ isValid: true, missingFiles: [] });
+        mocks.downloadALCopsAnalyzers.mockImplementation((version: string) => Promise.resolve({ kind: 'installed', version, reloadRequired: false }));
+        mocks.executeCommand.mockResolvedValue(undefined);
         mocks.showInformationMessage.mockResolvedValue(undefined);
         setInstalled('1.0.0');
 
@@ -134,31 +147,55 @@ describe('AutoUpdater', () => {
         it('installed: fires the event and shows the success toast', async () => {
             const outcome = await updater.install('2.0.0', { reason: 'test', interactive: true });
 
-            expect(outcome).toEqual({ kind: 'installed', version: '2.0.0' });
+            expect(outcome).toEqual({ kind: 'installed', version: '2.0.0', reloadRequired: false });
             expect(installedEvents).toEqual(['2.0.0']);
             expect(mocks.showTimedMessage).toHaveBeenCalledWith('ALCops: Installing v2.0.0...');
             expect(mocks.showTimedMessage).toHaveBeenCalledWith('ALCops v2.0.0 installed successfully.');
+            expect(mocks.showInformationMessage).not.toHaveBeenCalled();
         });
 
-        it('deferred: no event and no success toast', async () => {
-            mocks.downloadALCopsAnalyzers.mockResolvedValue({ kind: 'deferred', version: '2.0.0' });
+        it('reload required: fires the event and shows the reload prompt instead of the toast', async () => {
+            mocks.downloadALCopsAnalyzers.mockResolvedValue({ kind: 'installed', version: '2.0.0', reloadRequired: true });
 
             const outcome = await updater.install('2.0.0', { reason: 'test', interactive: false });
 
-            expect(outcome?.kind).toBe('deferred');
-            expect(installedEvents).toEqual([]);
-            expect(mocks.showTimedMessage).not.toHaveBeenCalled();
-        });
-
-        it('cancelled: no event, shows the cancelled toast', async () => {
-            mocks.downloadALCopsAnalyzers.mockResolvedValue({ kind: 'cancelled', version: '2.0.0' });
-
-            const outcome = await updater.install('2.0.0', { reason: 'test', interactive: false });
-
-            expect(outcome?.kind).toBe('cancelled');
-            expect(installedEvents).toEqual([]);
+            expect(outcome).toEqual({ kind: 'installed', version: '2.0.0', reloadRequired: true });
+            expect(installedEvents).toEqual(['2.0.0']);
             expect(installedTimedMessages()).toEqual([]);
-            expect(mocks.showTimedMessage).toHaveBeenCalledWith('ALCops v2.0.0 installation cancelled.');
+            expect(mocks.showInformationMessage).toHaveBeenCalledWith(
+                'ALCops v2.0.0 installed. Reload the window to activate it. Other open windows with an AL project need a reload too.',
+                'Reload Window');
+            expect(mocks.executeCommand).not.toHaveBeenCalled();
+        });
+
+        it('reload required: "Reload Window" reloads the window', async () => {
+            mocks.downloadALCopsAnalyzers.mockResolvedValue({ kind: 'installed', version: '2.0.0', reloadRequired: true });
+            mocks.showInformationMessage.mockResolvedValueOnce('Reload Window');
+
+            await updater.install('2.0.0', { reason: 'test', interactive: true });
+
+            await vi.waitFor(() => expect(mocks.executeCommand).toHaveBeenCalledWith('workbench.action.reloadWindow'));
+        });
+
+        it('reload required: install returns and is not busy while the reload prompt is open', async () => {
+            mocks.downloadALCopsAnalyzers.mockResolvedValue({ kind: 'installed', version: '2.0.0', reloadRequired: true });
+            mocks.showInformationMessage.mockReturnValueOnce(new Promise(() => { /* never answered */ }));
+
+            const outcome = await updater.install('2.0.0', { reason: 'test', interactive: false });
+
+            expect(outcome?.kind).toBe('installed');
+            expect(updater.isBusy()).toBe(false);
+        });
+
+        it('reload required: a failing reload prompt is logged, not thrown', async () => {
+            mocks.downloadALCopsAnalyzers.mockResolvedValue({ kind: 'installed', version: '2.0.0', reloadRequired: true });
+            mocks.showInformationMessage.mockResolvedValueOnce('Reload Window');
+            mocks.executeCommand.mockRejectedValueOnce(new Error('no window'));
+
+            const outcome = await updater.install('2.0.0', { reason: 'test', interactive: false });
+
+            expect(outcome?.kind).toBe('installed');
+            await vi.waitFor(() => expect(mocks.executeCommand).toHaveBeenCalled());
             expect(mocks.showErrorMessage).not.toHaveBeenCalled();
         });
 
@@ -173,8 +210,8 @@ describe('AutoUpdater', () => {
             expect(mocks.showTimedMessage).toHaveBeenCalledWith('ALCops: an installation is already in progress.');
             expect(mocks.downloadALCopsAnalyzers).toHaveBeenCalledTimes(1);
 
-            finish({ kind: 'installed', version: '2.0.0' });
-            expect(await first).toEqual({ kind: 'installed', version: '2.0.0' });
+            finish({ kind: 'installed', version: '2.0.0', reloadRequired: false });
+            expect(await first).toEqual({ kind: 'installed', version: '2.0.0', reloadRequired: false });
             expect(installedEvents).toEqual(['2.0.0']);
 
             // The guard is released once the first install finishes
@@ -188,7 +225,7 @@ describe('AutoUpdater', () => {
 
             const outcome = await updater.install('2.0.0', { reason: 'test', interactive: false });
 
-            expect(outcome).toEqual({ kind: 'installed', version: '2.0.0' });
+            expect(outcome).toEqual({ kind: 'installed', version: '2.0.0', reloadRequired: false });
             expect(installedEvents).toEqual(['2.0.0']);
             expect(mocks.showTimedMessage).toHaveBeenCalledWith('ALCops v2.0.0 installed successfully.');
             expect(mocks.showErrorMessage).not.toHaveBeenCalled();
@@ -321,8 +358,20 @@ describe('AutoUpdater', () => {
     });
 
     describe('startup order', () => {
-        it('only runs the pending install when it succeeds', async () => {
-            mocks.getPendingUpdate.mockReturnValue('1.5.0');
+        it('cleans up the replaced files first', async () => {
+            mocks.getLegacyPendingUpdate.mockImplementation(() => {
+                expect(mocks.cleanupAsideFolders).toHaveBeenCalledWith('/al/bin');
+                return null;
+            });
+
+            await updater.performStartupChecks();
+
+            expect(mocks.cleanupAsideFolders).toHaveBeenCalledTimes(1);
+            expect(mocks.getLegacyPendingUpdate).toHaveBeenCalled();
+        });
+
+        it('only runs the legacy pending install when it succeeds, then clears it', async () => {
+            mocks.getLegacyPendingUpdate.mockReturnValue('1.5.0');
             setInstalled('1.0.0', '17.0.0'); // reinstall would also be needed
 
             await updater.performStartupChecks();
@@ -330,10 +379,11 @@ describe('AutoUpdater', () => {
             expect(mocks.downloadALCopsAnalyzers).toHaveBeenCalledTimes(1);
             expect(mocks.downloadALCopsAnalyzers).toHaveBeenCalledWith('1.5.0');
             expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
+            expect(mocks.clearLegacyPendingUpdate).toHaveBeenCalledWith('/al/bin');
         });
 
-        it('runs the reinstall when the pending install fails', async () => {
-            mocks.getPendingUpdate.mockReturnValue('1.5.0');
+        it('clears the legacy pending install and runs the reinstall when it fails', async () => {
+            mocks.getLegacyPendingUpdate.mockReturnValue('1.5.0');
             setInstalled('1.0.0', '17.0.0');
             mocks.downloadALCopsAnalyzers.mockRejectedValueOnce(new Error('network'));
 
@@ -341,6 +391,21 @@ describe('AutoUpdater', () => {
 
             expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['1.5.0'], ['1.0.0']]);
             expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
+            expect(mocks.clearLegacyPendingUpdate).toHaveBeenCalledWith('/al/bin');
+            const clearOrder = mocks.clearLegacyPendingUpdate.mock.invocationCallOrder[0];
+            expect(clearOrder).toBeLessThan(mocks.downloadALCopsAnalyzers.mock.invocationCallOrder[1]);
+        });
+
+        it('only clears the legacy pending install when that version is already installed', async () => {
+            mocks.getLegacyPendingUpdate.mockReturnValue('1.0.0');
+            mocks.queryLatestVersion.mockResolvedValue('1.0.0');
+
+            await updater.performStartupChecks();
+
+            expect(mocks.downloadALCopsAnalyzers).not.toHaveBeenCalled();
+            expect(mocks.clearLegacyPendingUpdate).toHaveBeenCalledWith('/al/bin');
+            // The chain continues with the update check
+            expect(mocks.queryLatestVersion).toHaveBeenCalledTimes(1);
         });
 
         it('runs the reinstall when there is no pending install', async () => {
@@ -350,6 +415,27 @@ describe('AutoUpdater', () => {
 
             expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['1.0.0']]);
             expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
+        });
+
+        it('reinstalls the installed version when files from the manifest are missing', async () => {
+            mocks.verifyAnalyzerInstallation.mockReturnValue({ isValid: false, missingFiles: ['ALCops.Common.dll'] });
+            mocks.queryLatestVersion.mockResolvedValue('2.0.0');
+
+            await updater.performStartupChecks();
+
+            expect(mocks.verifyAnalyzerInstallation).toHaveBeenCalledWith('/al/bin');
+            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['1.0.0']]);
+            expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
+        });
+
+        it('installs the latest version, not "unknown", for a legacy placeholder manifest', async () => {
+            mocks.readManifest.mockReturnValue({ alcopsVersion: 'unknown', alExtensionVersion: 'unknown', files: [] });
+            mocks.queryLatestVersion.mockResolvedValue('2.0.0');
+
+            await updater.performStartupChecks();
+
+            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['2.0.0']]);
+            expect(versionManager.isNewVersionAvailable('2.0.0')).toBe(true);
         });
 
         it('resolves the latest version for a reinstall without a known version', async () => {
@@ -371,65 +457,32 @@ describe('AutoUpdater', () => {
             expect(mocks.showInformationMessage).toHaveBeenCalledTimes(1);
         });
 
-        it('stops the chain when the pending install is deferred again', async () => {
-            mocks.getPendingUpdate.mockReturnValue('1.5.0');
-            setInstalled('1.0.0', '17.0.0'); // reinstall would also be needed
-            mocks.downloadALCopsAnalyzers.mockResolvedValueOnce({ kind: 'deferred', version: '1.5.0' });
-
-            await updater.performStartupChecks();
-
-            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['1.5.0']]);
-            expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
-            expect(installedEvents).toEqual([]);
-        });
-
-        it('stops the chain when the pending install is cancelled', async () => {
-            mocks.getPendingUpdate.mockReturnValue('1.5.0');
-            setInstalled('1.0.0', '17.0.0');
-            mocks.downloadALCopsAnalyzers.mockResolvedValueOnce({ kind: 'cancelled', version: '1.5.0' });
-
-            await updater.performStartupChecks();
-
-            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['1.5.0']]);
-            expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
-            expect(installedEvents).toEqual([]);
-        });
-
-        it('stops before the update check when the reinstall is deferred', async () => {
-            setInstalled('1.0.0', '17.0.0');
-            mocks.downloadALCopsAnalyzers.mockResolvedValueOnce({ kind: 'deferred', version: '1.0.0' });
-
-            await updater.performStartupChecks();
-
-            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['1.0.0']]);
-            expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
-            expect(mocks.showInformationMessage).not.toHaveBeenCalled();
-        });
-
         it('stops the chain without a toast when a non-interactive install is refused as busy', async () => {
             let finish: (outcome: unknown) => void = () => { /* replaced below */ };
             mocks.downloadALCopsAnalyzers.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
             const running = updater.install('2.0.0', { reason: 'install command', interactive: false });
 
-            mocks.getPendingUpdate.mockReturnValue('1.5.0');
+            mocks.getLegacyPendingUpdate.mockReturnValue('1.5.0');
             setInstalled('1.0.0', '17.0.0'); // reinstall would also be needed
             await updater.performStartupChecks();
 
             expect(mocks.downloadALCopsAnalyzers).toHaveBeenCalledTimes(1);
             expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
             expect(mocks.showTimedMessage).not.toHaveBeenCalled();
+            expect(mocks.clearLegacyPendingUpdate).toHaveBeenCalledWith('/al/bin');
 
-            finish({ kind: 'installed', version: '2.0.0' });
+            finish({ kind: 'installed', version: '2.0.0', reloadRequired: false });
             await running;
         });
 
         it('does nothing without the AL extension', async () => {
             mocks.getALExtension.mockReturnValue(undefined);
-            mocks.getPendingUpdate.mockReturnValue('1.5.0');
+            mocks.getLegacyPendingUpdate.mockReturnValue('1.5.0');
 
             await updater.performStartupChecks();
 
-            expect(mocks.getPendingUpdate).not.toHaveBeenCalled();
+            expect(mocks.cleanupAsideFolders).not.toHaveBeenCalled();
+            expect(mocks.getLegacyPendingUpdate).not.toHaveBeenCalled();
             expect(mocks.downloadALCopsAnalyzers).not.toHaveBeenCalled();
             expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
             expect(mocks.showInformationMessage).not.toHaveBeenCalled();
@@ -441,13 +494,13 @@ describe('AutoUpdater', () => {
             mocks.queryLatestVersion.mockResolvedValue('2.0.0');
         });
 
-        it('auto: installs the latest version without prompting (startup keeps the locked-files prompt)', async () => {
+        it('auto: installs the latest version without prompting', async () => {
             mocks.config['updates.mode'] = 'auto';
 
             await updater.performStartupChecks();
 
             expect(mocks.showInformationMessage).not.toHaveBeenCalled();
-            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['2.0.0', { lockedFiles: 'prompt' }]]);
+            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['2.0.0']]);
         });
 
         it('records the check time before querying, also when the query fails', async () => {
@@ -477,7 +530,7 @@ describe('AutoUpdater', () => {
 
             await updater.performStartupChecks();
 
-            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['2.0.0', { lockedFiles: 'prompt' }]]);
+            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['2.0.0']]);
         });
 
         it('legacy automaticUpdates: false disables the check', async () => {
@@ -551,19 +604,20 @@ describe('AutoUpdater', () => {
             expect(mocks.showInformationMessage).toHaveBeenCalledTimes(1);
         });
 
-        it('auto mode defers the install without the locked-files modal', async () => {
+        it('auto mode installs through the same path as every other install', async () => {
             mocks.config['updates.mode'] = 'auto';
             await versionManager.setLastCheckTime();
             updater.startPeriodicChecks();
 
             await vi.advanceTimersByTimeAsync(DUE);
 
-            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['2.0.0', { lockedFiles: 'defer' }]]);
+            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['2.0.0']]);
+            expect(installedEvents).toEqual(['2.0.0']);
         });
 
-        it('does not run pending installs or reinstalls', async () => {
+        it('does not run the legacy pending install, reinstalls or the cleanup', async () => {
             await versionManager.setLastCheckTime();
-            mocks.getPendingUpdate.mockReturnValue('1.5.0');
+            mocks.getLegacyPendingUpdate.mockReturnValue('1.5.0');
             setInstalled('1.0.0', '17.0.0');
             updater.startPeriodicChecks();
 
@@ -573,42 +627,8 @@ describe('AutoUpdater', () => {
             expect(mocks.downloadALCopsAnalyzers).not.toHaveBeenCalled();
             expect(mocks.queryLatestVersion).toHaveBeenCalledTimes(1);
             expect(mocks.showInformationMessage).toHaveBeenCalledTimes(1);
-        });
-
-        it('does not download, prompt or toast again when that version is already pending', async () => {
-            mocks.config['updates.mode'] = 'auto';
-            mocks.getPendingUpdate.mockReturnValue('2.0.0');
-            await versionManager.setLastCheckTime();
-            updater.startPeriodicChecks();
-
-            await vi.advanceTimersByTimeAsync(DUE);
-
-            expect(mocks.queryLatestVersion).toHaveBeenCalledTimes(1);
-            expect(mocks.downloadALCopsAnalyzers).not.toHaveBeenCalled();
-            expect(mocks.showInformationMessage).not.toHaveBeenCalled();
-            expect(mocks.showTimedMessage).not.toHaveBeenCalled();
-        });
-
-        it('still offers the latest version when a different version is pending', async () => {
-            mocks.getPendingUpdate.mockReturnValue('1.5.0');
-            await versionManager.setLastCheckTime();
-            updater.startPeriodicChecks();
-
-            await vi.advanceTimersByTimeAsync(DUE);
-
-            expect(mocks.showInformationMessage).toHaveBeenCalledWith(
-                'ALCops update available: 1.0.0 → 2.0.0', 'Install Now', 'Skip This Version');
-        });
-
-        it('a different pending version does not block a periodic auto-install', async () => {
-            mocks.config['updates.mode'] = 'auto';
-            mocks.getPendingUpdate.mockReturnValue('1.5.0');
-            await versionManager.setLastCheckTime();
-            updater.startPeriodicChecks();
-
-            await vi.advanceTimersByTimeAsync(DUE);
-
-            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['2.0.0', { lockedFiles: 'defer' }]]);
+            expect(mocks.cleanupAsideFolders).not.toHaveBeenCalled();
+            expect(mocks.clearLegacyPendingUpdate).not.toHaveBeenCalled();
         });
 
         it('does not open a second prompt while one is still open', async () => {

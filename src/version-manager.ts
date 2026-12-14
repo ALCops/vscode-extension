@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { readManifest, type ALCopsManifest } from './manifest-manager.js';
+import { readManifest, verifyAnalyzerInstallation, type ALCopsManifest } from './manifest-manager.js';
 import { getALExtension, getAnalyzersPath, type ExtensionPackageJson } from './al-extension-handler.js';
 import { log } from './logger.js';
 import { getUpdateSettings } from './settings.js';
@@ -108,7 +108,8 @@ export class VersionManager {
      * This reads from the manifest in the AL extension's Analyzers folder
      */
     getInstalledALCopsVersionFromManifest(): string | null {
-        return this.readManifestValue(m => m.alcopsVersion);
+        // A legacy placeholder manifest (written for a pending update) carries 'unknown': not a version
+        return this.readManifestValue(m => (m.alcopsVersion === 'unknown' ? undefined : m.alcopsVersion));
     }
 
     /**
@@ -146,6 +147,17 @@ export class VersionManager {
             return {
                 needed: true,
                 reason: 'No ALCops installation found'
+            };
+        }
+
+        // Files listed in the manifest can be missing, e.g. after a failed rollback left the
+        // old file only in the aside folder. Reinstall the same version.
+        const analyzerPath = getAnalyzersPath();
+        if (analyzerPath && verifyAnalyzerInstallation(analyzerPath).missingFiles.length > 0) {
+            return {
+                needed: true,
+                reason: 'Analyzer files are missing',
+                suggestedVersion: installedVersion
             };
         }
 

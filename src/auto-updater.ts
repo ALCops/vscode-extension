@@ -1,7 +1,8 @@
 import * as vscode from 'vscode';
 import { VersionManager } from './version-manager.js';
-import { queryLatestVersion, downloadALCopsAnalyzers, type InstallOutcome, type LockedFilesPolicy } from './downloader.js';
-import { getPendingUpdate } from './manifest-manager.js';
+import { queryLatestVersion, downloadALCopsAnalyzers, type InstallOutcome } from './downloader.js';
+import { getLegacyPendingUpdate, clearLegacyPendingUpdate } from './manifest-manager.js';
+import { cleanupAsideFolders } from './file-staging.js';
 import { getAnalyzersPath, getALExtension } from './al-extension-handler.js';
 import { formatError, showTimedMessage } from './utils.js';
 import { log } from './logger.js';
@@ -10,6 +11,7 @@ import { UpdateScheduler } from './update-scheduler.js';
 
 const INSTALL_NOW = 'Install Now';
 const SKIP_VERSION = 'Skip This Version';
+const RELOAD_WINDOW = 'Reload Window';
 
 /**
  * Result of {@link AutoUpdater.install}: the downloader's outcome, or `busy` when the
@@ -21,8 +23,6 @@ export type InstallResult = InstallOutcome | { kind: 'busy'; version: string };
 export interface InstallOptions {
     reason: string;
     interactive: boolean;
-    /** What to do when analyzer files are locked. Defaults to the modal prompt. */
-    lockedFiles?: LockedFilesPolicy;
 }
 
 export class AutoUpdater {
@@ -73,7 +73,7 @@ export class AutoUpdater {
     }
 
     /**
-     * One tick of the periodic check: only the update check. Pending installs and
+     * One tick of the periodic check: only the update check. The legacy pending install and
      * reinstalls stay startup-only.
      */
     private async performPeriodicCheck(): Promise<void> {
@@ -113,27 +113,37 @@ export class AutoUpdater {
         }
 
         try {
-            const outcome = opts.lockedFiles
-                ? await downloadALCopsAnalyzers(version, { lockedFiles: opts.lockedFiles })
-                : await downloadALCopsAnalyzers(version);
-            switch (outcome.kind) {
-                case 'installed':
-                    this._onDidInstallAnalyzers.fire(version);
-                    showTimedMessage(`ALCops v${version} installed successfully.`);
-                    await this.clearSkipIfInstalled(version);
-                    break;
-                case 'deferred':
-                    log.info(`ALCops v${version} installation deferred to the next startup.`);
-                    break;
-                case 'cancelled':
-                    showTimedMessage(`ALCops v${version} installation cancelled.`);
-                    break;
+            const outcome = await downloadALCopsAnalyzers(version);
+            this._onDidInstallAnalyzers.fire(version);
+            if (outcome.reloadRequired) {
+                // Not awaited: the install is done, so isBusy() clears while the prompt stays open
+                void this.promptReload(version);
+            } else {
+                showTimedMessage(`ALCops v${version} installed successfully.`);
             }
+            await this.clearSkipIfInstalled(version);
             return outcome;
         } catch (error) {
             log.error(`Failed to install ALCops v${version}:`, error);
             void vscode.window.showErrorMessage(`Failed to install ALCops v${version}: ${formatError(error)}`);
             return null;
+        }
+    }
+
+    /**
+     * Non-modal prompt to reload the window, so the AL Language server loads the new analyzers.
+     * Never rejects.
+     */
+    private async promptReload(version: string): Promise<void> {
+        try {
+            const choice = await vscode.window.showInformationMessage(
+                `ALCops v${version} installed. Reload the window to activate it. Other open windows with an AL project need a reload too.`,
+                RELOAD_WINDOW);
+            if (choice === RELOAD_WINDOW) {
+                await vscode.commands.executeCommand('workbench.action.reloadWindow');
+            }
+        } catch (error) {
+            log.warn(`Failed to show the reload prompt: ${formatError(error)}`);
         }
     }
 
@@ -185,8 +195,9 @@ export class AutoUpdater {
     }
 
     /**
-     * Perform all startup checks: pending installs, reinstallation, and auto-updates.
-     * Any install result (installed, deferred, cancelled or busy) ends the chain; only a failed install falls through.
+     * Perform all startup checks: clean up replaced files, a legacy pending install,
+     * reinstallation, and auto-updates.
+     * Any install result (installed or busy) ends the chain; only a failed install falls through.
      */
     async performStartupChecks(): Promise<void> {
         try {
@@ -194,7 +205,12 @@ export class AutoUpdater {
                 return;
             }
 
-            if (await this.handlePendingUpdate()) {
+            const analyzerPath = getAnalyzersPath();
+            if (analyzerPath) {
+                cleanupAsideFolders(analyzerPath);
+            }
+
+            if (await this.handleLegacyPendingUpdate()) {
                 return;
             }
 
@@ -246,24 +262,36 @@ export class AutoUpdater {
     }
 
     /**
-     * Handle pending update installation from previous deferred installations
-     * @returns true if the install was handled (installed, deferred, cancelled or busy), so the
-     *          startup chain stops; false if there was nothing to do or the install failed
+     * Install the version that an older extension version deferred to the next startup
+     * (`pendingUpdate`/`pendingVersion` in the manifest). One attempt only: the fields are
+     * removed afterwards whatever the result.
+     * @returns true if the install was handled (installed or busy), so the startup chain stops;
+     *          false if there was nothing to do or the install failed
      */
-    private async handlePendingUpdate(): Promise<boolean> {
+    private async handleLegacyPendingUpdate(): Promise<boolean> {
         const analyzerPath = getAnalyzersPath();
-        const pendingVersion = analyzerPath ? getPendingUpdate(analyzerPath) : null;
-        if (!pendingVersion) {
+        const pendingVersion = analyzerPath ? getLegacyPendingUpdate(analyzerPath) : null;
+        if (!analyzerPath || !pendingVersion) {
             return false;
         }
 
-        const outcome = await this.install(pendingVersion, { reason: 'pending deferred installation', interactive: false });
-        return outcome !== null;
+        if (pendingVersion === this.versionManager.getInstalledALCopsVersionFromManifest()) {
+            log.info(`Legacy pending ALCops v${pendingVersion} is already installed. Clearing the pending flag.`);
+            clearLegacyPendingUpdate(analyzerPath);
+            return false;
+        }
+
+        try {
+            const result = await this.install(pendingVersion, { reason: 'legacy pending installation', interactive: false });
+            return result !== null;
+        } finally {
+            clearLegacyPendingUpdate(analyzerPath);
+        }
     }
 
     /**
      * Handle reinstallation if needed (e.g., AL extension was updated, files are missing)
-     * @returns true if the reinstall was handled (installed, deferred, cancelled or busy), so the
+     * @returns true if the reinstall was handled (installed or busy), so the
      *          startup chain stops; false if there was nothing to do or the install failed
      */
     private async ensureValidInstallation(): Promise<boolean> {
@@ -287,9 +315,7 @@ export class AutoUpdater {
 
     /**
      * Perform the automatic update check, honouring the update settings.
-     * A skipped version is never offered or auto-installed. A periodic check (mid-session)
-     * never shows the locked-files modal: an auto-install with locked files is deferred to
-     * the next startup instead.
+     * A skipped version is never offered or auto-installed.
      */
     private async performUpdateCheck(opts: { periodic: boolean }): Promise<void> {
         if (getUpdateSettings().mode === 'manual' || !this.versionManager.shouldCheckForUpdates()) {
@@ -315,20 +341,12 @@ export class AutoUpdater {
             return;
         }
 
-        // Already deferred to the next startup (e.g. locked files): do not download, prompt or toast again
-        const analyzerPath = getAnalyzersPath();
-        if (analyzerPath && getPendingUpdate(analyzerPath) === latestVersion) {
-            log.debug(`ALCops v${latestVersion} is already pending for the next startup. Not offering it again.`);
-            return;
-        }
-
         // Read again: the mode may have changed while the latest version was queried
         switch (getUpdateSettings().mode) {
             case 'auto':
                 await this.install(latestVersion, {
                     reason: opts.periodic ? 'periodic automatic update' : 'automatic update',
                     interactive: true,
-                    lockedFiles: opts.periodic ? 'defer' : 'prompt',
                 });
                 break;
             case 'notify':

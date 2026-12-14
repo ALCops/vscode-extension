@@ -12,23 +12,36 @@ export interface ALCopsManifest {
     downloadedAt: string;
     targetFramework: string;
     files: string[];
+    /**
+     * @deprecated Written by versions before rename-aside replacement (#97) to install on the next
+     * startup. Still read once at startup ({@link getLegacyPendingUpdate}), never written.
+     */
     pendingUpdate?: boolean;
+    /** @deprecated See {@link ALCopsManifest.pendingUpdate}. */
     pendingVersion?: string;
 }
 
-const MANIFEST_FILE_NAME = '.alcops-manifest.json';
+export const MANIFEST_FILE_NAME = '.alcops-manifest.json';
 
 /**
- * Write the manifest file to the Analyzers folder
+ * Write the manifest file to the Analyzers folder. Writes a temp file and renames it over the
+ * manifest, so a failed write (e.g. a full disk) leaves the previous manifest intact.
  */
 export function writeManifest(
     targetPath: string,
     manifest: ALCopsManifest
 ): void {
+    const manifestPath = path.join(targetPath, MANIFEST_FILE_NAME);
+    const tempPath = `${manifestPath}.tmp`;
     try {
-        const manifestPath = path.join(targetPath, MANIFEST_FILE_NAME);
-        fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2));
+        fs.writeFileSync(tempPath, JSON.stringify(manifest, null, 2));
+        fs.renameSync(tempPath, manifestPath);
     } catch (error) {
+        try {
+            fs.rmSync(tempPath, { force: true });
+        } catch {
+            // Best effort; the original error matters
+        }
         throw new Error(`Failed to write manifest file: ${formatError(error)}`);
     }
 }
@@ -53,7 +66,40 @@ export function readManifest(targetPath: string): ALCopsManifest | null {
 }
 
 /**
- * Create a manifest from downloaded files
+ * Result of verifying analyzer installation
+ */
+export interface VerificationResult {
+    isValid: boolean;
+    missingFiles: string[];
+    reason?: string;
+}
+
+/**
+ * Verify that every file listed in the manifest exists in the analyzers folder
+ */
+export function verifyAnalyzerInstallation(targetPath: string): VerificationResult {
+    try {
+        const manifest = readManifest(targetPath);
+
+        if (!manifest) {
+            return { isValid: false, missingFiles: [], reason: 'No manifest file found' };
+        }
+
+        const files = Array.isArray(manifest.files) ? manifest.files : [];
+        const missingFiles = files.filter(file => !fs.existsSync(path.join(targetPath, file)));
+
+        if (missingFiles.length > 0) {
+            return { isValid: false, missingFiles, reason: `Missing ${missingFiles.length} file(s)` };
+        }
+
+        return { isValid: true, missingFiles: [] };
+    } catch (error) {
+        return { isValid: false, missingFiles: [], reason: `Verification error: ${formatError(error)}` };
+    }
+}
+
+/**
+ * Create a manifest from downloaded files (regular files only)
  */
 export function createManifest(
     alcopsVersion: string,
@@ -61,7 +107,9 @@ export function createManifest(
     targetFramework: string,
     sourceLibPath: string
 ): ALCopsManifest {
-    const files = fs.readdirSync(sourceLibPath);
+    const files = fs.readdirSync(sourceLibPath, { withFileTypes: true })
+        .filter(entry => entry.isFile())
+        .map(entry => entry.name);
 
     return {
         alcopsVersion,
@@ -73,66 +121,32 @@ export function createManifest(
 }
 
 /**
- * Mark a version as pending for installation on next startup
+ * The version a legacy manifest marked for installation on the next startup, if any.
  */
-export function markAsPendingUpdate(
-    targetPath: string,
-    pendingVersion: string
-): void {
-    try {
-        let manifest = readManifest(targetPath);
-
-        // If no manifest exists yet, create a minimal one
-        if (!manifest) {
-            manifest = {
-                alcopsVersion: 'unknown',
-                alExtensionVersion: 'unknown',
-                downloadedAt: new Date().toISOString(),
-                targetFramework: 'unknown',
-                files: [],
-                pendingUpdate: true,
-                pendingVersion: pendingVersion,
-            };
-        } else {
-            manifest.pendingUpdate = true;
-            manifest.pendingVersion = pendingVersion;
-        }
-
-        writeManifest(targetPath, manifest);
-        log.info(`Marked ALCops v${pendingVersion} as pending for next startup`);
-    } catch (error) {
-        log.warn(`Failed to mark pending update: ${formatError(error)}`);
-    }
-}
-
-/**
- * Get pending update version if one exists
- */
-export function getPendingUpdate(targetPath: string): string | null {
+export function getLegacyPendingUpdate(targetPath: string): string | null {
     try {
         const manifest = readManifest(targetPath);
-        log.debug(`getPendingUpdate: manifest exists=${!!manifest}, pendingUpdate=${manifest?.pendingUpdate}, version=${manifest?.pendingVersion}`);
-        if (manifest?.pendingUpdate && manifest?.pendingVersion) {
+        if (manifest?.pendingUpdate && manifest.pendingVersion) {
             return manifest.pendingVersion;
         }
     } catch (error) {
-        log.warn(`Failed to get pending update: ${formatError(error)}`);
+        log.warn(`Failed to read the legacy pending update: ${formatError(error)}`);
     }
     return null;
 }
 
 /**
- * Clear pending update flag
+ * Remove the legacy pending update fields from the manifest. Does not write when they are absent.
  */
-export function clearPendingUpdate(targetPath: string): void {
+export function clearLegacyPendingUpdate(targetPath: string): void {
     try {
         const manifest = readManifest(targetPath);
-        if (manifest) {
-            manifest.pendingUpdate = false;
-            manifest.pendingVersion = undefined;
+        if (manifest && ('pendingUpdate' in manifest || 'pendingVersion' in manifest)) {
+            delete manifest.pendingUpdate;
+            delete manifest.pendingVersion;
             writeManifest(targetPath, manifest);
         }
     } catch (error) {
-        log.warn(`Failed to clear pending update: ${formatError(error)}`);
+        log.warn(`Failed to clear the legacy pending update: ${formatError(error)}`);
     }
 }

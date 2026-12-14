@@ -75,11 +75,11 @@ export function activate(context: vscode.ExtensionContext) {
     // three independent steps:
     // - Migrate the legacy update settings (user scope only). Never rejects. Nothing waits for it:
     //   getUpdateSettings() falls back to the legacy values, so a slow settings write does not
-    //   delay the pending install or reinstall.
+    //   delay the legacy pending install or reinstall.
     // - Start the periodic update check. It does not wait for the startup checks, which can wait
     //   on an open prompt for a long time; its first tick is at least an hour away and is skipped
     //   while a prompt is open or an install is running.
-    // - Run the startup checks (pending updates, reinstallation, auto-updates).
+    // - Run the startup checks (cleanup of replaced files, legacy pending install, reinstallation, auto-updates).
     // While an install is running, AutoUpdater refuses a second one (e.g. from a command);
     // the installation mutex in the downloader remains a lower-level safeguard.
     void migrateLegacySettings();

@@ -8,13 +8,11 @@ import { unzipSync } from 'fflate';
 import * as vscode from 'vscode';
 import { compare, prerelease, valid } from 'semver';
 import { getTargetFrameworkFromAssembly } from './dotnet-parser.js';
-import { readManifest, writeManifest, createManifest, markAsPendingUpdate, clearPendingUpdate } from './manifest-manager.js';
-import { checkDirectoryForLockedFiles } from './file-lock-handler.js';
-import { stageAndReplaceFiles, cleanupOldBackups } from './file-staging.js';
-import { getALExtension, promptUserForLockedFiles, type ExtensionPackageJson } from './al-extension-handler.js';
+import { readManifest, writeManifest, createManifest } from './manifest-manager.js';
+import { stageAndReplaceFiles, cleanupAsideFolders, type StagingResult } from './file-staging.js';
+import { getALExtension, type ExtensionPackageJson } from './al-extension-handler.js';
 import { resolveAnalyzersDir, getAnalyzersDirCandidates, CODE_ANALYSIS_DLL } from './analyzers-layout.js';
-import { launchNewVSCodeWindow } from './vscode-launcher.js';
-import { formatError, showTimedMessage } from './utils.js';
+import { formatError } from './utils.js';
 import { log } from './logger.js';
 
 const PACKAGE_NAME = 'ALCops.Analyzers';
@@ -46,44 +44,6 @@ class InstallationMutex {
 }
 
 const installationMutex = new InstallationMutex();
-
-/**
- * Result of verifying analyzer installation
- */
-export interface VerificationResult {
-    isValid: boolean;
-    missingFiles: string[];
-    reason?: string;
-}
-
-/**
- * Verify if the analyzer installation at the target path is valid and complete
- */
-export function verifyAnalyzerInstallation(targetPath: string): VerificationResult {
-    try {
-        const manifest = readManifest(targetPath);
-
-        if (!manifest) {
-            return {
-                isValid: false,
-                missingFiles: [],
-                reason: 'No manifest file found',
-            };
-        }
-
-        const missingFiles = manifest.files.filter(
-            (file: string) => !fs.existsSync(path.join(targetPath, file))
-        );
-
-        if (missingFiles.length > 0) {
-            return { isValid: false, missingFiles, reason: `Missing ${missingFiles.length} file(s)` };
-        }
-
-        return { isValid: true, missingFiles: [] };
-    } catch (error) {
-        return { isValid: false, missingFiles: [], reason: `Verification error: ${formatError(error)}` };
-    }
-}
 
 /**
  * Query the latest version from NuGet based on the specified release channel
@@ -238,37 +198,21 @@ export async function queryNuGetRegistration(packageId: string): Promise<Registr
 }
 
 /**
- * Result of an install attempt. Errors are thrown, not returned.
- * - `installed`: the analyzers were deployed.
- * - `deferred`: files were locked and the install was scheduled for the next startup.
- * - `cancelled`: files were locked and the user dismissed the prompt.
+ * Result of a successful install. Errors are thrown, not returned.
+ * `reloadRequired` is true when the AL Language extension was active: its language server
+ * keeps the old analyzers loaded until the window is reloaded.
  */
-export type InstallOutcome =
-    | { kind: 'installed'; version: string }
-    | { kind: 'deferred'; version: string }
-    | { kind: 'cancelled'; version: string };
+export type InstallOutcome = { kind: 'installed'; version: string; reloadRequired: boolean };
 
-/**
- * What to do when analyzer files are locked:
- * - `prompt` (default): ask the user with a modal (relaunch, install on next start, cancel).
- * - `defer`: no modal; schedule the install for the next startup. Used by background checks
- *   that must not interrupt the user mid-session.
- */
-export type LockedFilesPolicy = 'prompt' | 'defer';
-
-export interface DownloadOptions {
-    lockedFiles?: LockedFilesPolicy;
-}
-
-export async function downloadALCopsAnalyzers(version: string, options: DownloadOptions = {}): Promise<InstallOutcome> {
+export async function downloadALCopsAnalyzers(version: string): Promise<InstallOutcome> {
     // Use mutex to ensure only one installation at a time - prevents race conditions
-    return installationMutex.withLock(() => downloadALCopsAnalyzersInternal(version, options.lockedFiles ?? 'prompt'));
+    return installationMutex.withLock(() => downloadALCopsAnalyzersInternal(version));
 }
 
 /**
  * Internal implementation (wrapped by mutex)
  */
-async function downloadALCopsAnalyzersInternal(version: string, lockedFilesPolicy: LockedFilesPolicy): Promise<InstallOutcome> {
+async function downloadALCopsAnalyzersInternal(version: string): Promise<InstallOutcome> {
     const lowerPackageName = PACKAGE_NAME.toLowerCase();
     const lowerVersion = version.toLowerCase();
     const downloadUrl = `https://api.nuget.org/v3-flatcontainer/${lowerPackageName}/${lowerVersion}/${lowerPackageName}.${lowerVersion}.nupkg`;
@@ -310,27 +254,28 @@ async function downloadALCopsAnalyzersInternal(version: string, lockedFilesPolic
             throw new Error(`Source lib folder not found: ${sourceLibPath}`);
         }
 
-        const lockResult = await handleLockedFiles(targetPath, version, lockedFilesPolicy);
-        if (lockResult !== 'proceed') {
-            return { kind: lockResult, version };
-        }
+        // Files of the previous install that the new package no longer ships are moved aside too
+        const previousFiles = readManifest(targetPath)?.files;
+        const newFiles = fs.readdirSync(sourceLibPath);
+        const staleFiles = Array.isArray(previousFiles) ? previousFiles.filter(file => !newFiles.includes(file)) : [];
 
-        // Stage files with rollback capability
-        const stagingResult = stageAndReplaceFiles(sourceLibPath, targetPath);
-        if (!stagingResult.success) {
-            const newLockCheck = checkDirectoryForLockedFiles(targetPath);
-            if (newLockCheck.isLocked) {
-                throw new Error(`Cannot replace locked files: ${newLockCheck.lockedFiles.join(', ')}. Please reload VS Code to release the locks.`);
-            }
-            throw new Error(stagingResult.reason ?? 'Failed to stage and replace files');
-        }
-
-        // Update metadata
+        // The new manifest has no (legacy) pending update fields
         const manifest = createManifest(version, (alExtension.packageJSON as ExtensionPackageJson).version, targetFramework, sourceLibPath);
-        writeManifest(targetPath, manifest);
-        clearPendingUpdate(targetPath);
-        cleanupOldBackups(targetPath);
-        return { kind: 'installed', version };
+
+        // Rename the old files aside, copy the new ones in, then write the manifest.
+        // Any failure, including the manifest write, rolls the files back.
+        const stagingResult = stageAndReplaceFiles(sourceLibPath, targetPath, {
+            staleFiles,
+            commit: () => writeManifest(targetPath, manifest),
+        });
+        if (!stagingResult.success) {
+            throw new Error(formatStagingError(stagingResult));
+        }
+
+        // Only sweeps aside folders older than the age threshold and legacy `.backup-*` folders;
+        // the folder this install just created normally stays until a later start
+        cleanupAsideFolders(targetPath);
+        return { kind: 'installed', version, reloadRequired: alExtension.isActive };
     } finally {
         if (tempDir && fs.existsSync(tempDir)) {
             try {
@@ -342,46 +287,17 @@ async function downloadALCopsAnalyzersInternal(version: string, lockedFilesPolic
     }
 }
 
+const LOCK_ERROR_CODES = new Set(['EPERM', 'EBUSY', 'EACCES']);
+
 /**
- * Decide how to continue when analyzer files are locked. Exported for unit tests.
+ * The error message for failed staging, with a hint when a file was in use. Exported for unit tests.
  */
-export async function handleLockedFiles(
-    targetPath: string,
-    version: string,
-    policy: LockedFilesPolicy = 'prompt'
-): Promise<'proceed' | 'deferred' | 'cancelled'> {
-    const lockCheck = checkDirectoryForLockedFiles(targetPath);
-    if (!lockCheck.isLocked) { return 'proceed'; }
-
-    log.warn(`Locked files detected: ${lockCheck.lockedFiles.join(', ')}`);
-    if (policy === 'defer') {
-        markAsPendingUpdate(targetPath, version);
-        log.info(`ALCops v${version} installation deferred to the next startup without prompting (analyzer files are locked).`);
-        showTimedMessage(`ALCops v${version} will be installed on next VS Code startup.`);
-        return 'deferred';
+export function formatStagingError(result: StagingResult): string {
+    const message = result.reason ?? 'Failed to stage and replace files';
+    if (result.errorCode && LOCK_ERROR_CODES.has(result.errorCode)) {
+        return `${message}. A file is in use by another process. Reload the window (and other windows with an AL project) and try again.`;
     }
-
-    const userChoice = await promptUserForLockedFiles(targetPath, version);
-
-    if (userChoice === 'cancel') {
-        log.info(`ALCops v${version} installation cancelled by user due to locked files`);
-        return 'cancelled';
-    }
-
-    if (userChoice === 'defer') {
-        markAsPendingUpdate(targetPath, version);
-        showTimedMessage(`ALCops v${version} will be installed on next VS Code startup.`);
-        return 'deferred';
-    }
-
-    if (userChoice === 'close-relaunch') {
-        markAsPendingUpdate(targetPath, version);
-        launchNewVSCodeWindow();
-        await vscode.commands.executeCommand('workbench.action.closeWindow');
-        return 'deferred';
-    }
-
-    return 'proceed';
+    return message;
 }
 
 /**
