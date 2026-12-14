@@ -363,6 +363,26 @@ describe('AutoUpdater', () => {
             expect(downloadedVersions()).toEqual(['2.0.0', '2.0.0']);
         });
 
+        it('does not report cancelling after the download, and the install completes', async () => {
+            mocks.downloadALCopsAnalyzers.mockImplementationOnce((version: string, opts: DownloadOptions) => {
+                opts.onProgress?.({ step: 'downloading' });
+                opts.onProgress?.({ step: 'extracting' });
+                mocks.cancellation.cancel();
+                opts.onProgress?.({ step: 'installing' });
+                return Promise.resolve({ kind: 'installed', version, reloadRequired: false });
+            });
+
+            const outcome = await updater.install('2.0.0', { reason: 'test', interactive: true });
+
+            expect(outcome).toEqual({ kind: 'installed', version: '2.0.0', reloadRequired: false });
+            expect(progressMessages()).toEqual([
+                { message: 'Downloading...' },
+                { message: 'Extracting...' },
+                { message: 'Installing...' },
+            ]);
+            expect(installedEvents).toEqual(['2.0.0']);
+        });
+
         it('aborts right away when the notification was cancelled before the download started', async () => {
             mocks.cancellation.cancel();
             mocks.downloadALCopsAnalyzers.mockImplementationOnce((version: string, opts: DownloadOptions) =>

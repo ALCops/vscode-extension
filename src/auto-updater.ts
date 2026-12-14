@@ -147,8 +147,13 @@ export class AutoUpdater {
         token: vscode.CancellationToken
     ): Promise<InstallOutcome> {
         const controller = new AbortController();
+        const reporter = createInstallProgressReporter(progress);
+        // After the download a cancel request is ignored, so "Cancelling..." would be misleading then
+        let downloading = true;
         const subscription = token.onCancellationRequested(() => {
-            progress.report({ message: 'Cancelling...' });
+            if (downloading) {
+                progress.report({ message: 'Cancelling...' });
+            }
             controller.abort();
         });
         if (token.isCancellationRequested) {
@@ -157,7 +162,12 @@ export class AutoUpdater {
         try {
             return await downloadALCopsAnalyzers(version, {
                 signal: controller.signal,
-                onProgress: createInstallProgressReporter(progress),
+                onProgress: (update) => {
+                    if (update.step !== 'downloading') {
+                        downloading = false;
+                    }
+                    reporter(update);
+                },
             });
         } finally {
             subscription.dispose();

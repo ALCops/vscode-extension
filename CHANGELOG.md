@@ -8,7 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 
 ### Added
 - Periodic update check during long sessions: ALCops now checks for updates every `alcops.updates.checkInterval` hours while VS Code stays open, not only at startup. Windows share the check time and each check claims it before querying NuGet, with a small random delay, which reduces duplicate checks across windows. No check runs while an update prompt is still open ([#99](https://github.com/ALCops/vscode-extension/issues/99))
-- Every install shows a progress notification with the download percentage and the extraction and installation steps. The download can be cancelled from the notification; a cancelled install changes nothing ([#98](https://github.com/ALCops/vscode-extension/issues/98))
+- Every install shows a progress notification with the download percentage and the extraction and installation steps. The download can be cancelled from the notification, which leaves the installed analyzers unchanged; once the download is complete the install finishes ([#98](https://github.com/ALCops/vscode-extension/issues/98))
 
 ### Changed
 - Status messages that need no action (installed successfully, up to date, version will be skipped, analyzer selection, version information copied, fix-all summaries) are shown in the status bar for a few seconds and written to the ALCops output channel, instead of notifications that close on their own ([#98](https://github.com/ALCops/vscode-extension/issues/98))
