@@ -72,18 +72,22 @@ export function activate(context: vscode.ExtensionContext) {
     );
 
     // In the background, after the commands are registered so they are available immediately,
-    // three independent steps:
+    // four independent steps:
     // - Migrate the legacy update settings (user scope only). Never rejects. Nothing waits for it:
     //   getUpdateSettings() falls back to the legacy values, so a slow settings write does not
     //   delay the legacy pending install or reinstall.
     // - Start the periodic update check. It does not wait for the startup checks, which can wait
     //   on an open prompt for a long time; its first tick is at least an hour away and is skipped
     //   while a prompt is open or an install is running.
+    // - Watch the manifest for installs from other windows: the status bar refreshes and this
+    //   window offers a reload. A window whose startup install is refused because another window
+    //   holds the install lock relies on this.
     // - Run the startup checks (cleanup of replaced files, legacy pending install, reinstallation, auto-updates).
     // While an install is running, AutoUpdater refuses a second one (e.g. from a command);
     // across windows, the install lock in the analyzers folder lets only one window install at a time.
     void migrateLegacySettings();
     autoUpdater.startPeriodicChecks();
+    autoUpdater.startManifestWatcher();
     void autoUpdater.performStartupChecks()
         .catch((error: unknown) => log.error('Error during the startup checks:', error));
 }

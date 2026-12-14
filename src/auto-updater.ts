@@ -2,13 +2,14 @@ import * as vscode from 'vscode';
 import { VersionManager } from './version-manager.js';
 import { downloadALCopsAnalyzers, type InstallOutcome, type InstallProgress } from './downloader.js';
 import { queryLatestVersion } from './nuget.js';
-import { getLegacyPendingUpdate, clearLegacyPendingUpdate } from './manifest-manager.js';
+import { getLegacyPendingUpdate, clearLegacyPendingUpdate, readManifest } from './manifest-manager.js';
 import { cleanupAsideFolders } from './file-staging.js';
 import { getAnalyzersPath, getALExtension } from './al-extension-handler.js';
 import { formatError, showStatusMessage } from './utils.js';
 import { log } from './logger.js';
 import { getUpdateSettings, LEGACY_SETTING_IDS, UPDATE_SETTINGS_SECTION } from './settings.js';
 import { UpdateScheduler } from './update-scheduler.js';
+import { ManifestWatcher, snapshotOf, type ManifestSnapshot } from './manifest-watcher.js';
 
 const INSTALL_NOW = 'Install Now';
 const SKIP_VERSION = 'Skip This Version';
@@ -39,6 +40,7 @@ export class AutoUpdater {
     private openPrompts = 0;
 
     private scheduler: UpdateScheduler | undefined;
+    private manifestWatcher: ManifestWatcher | undefined;
     private disposed = false;
 
     constructor(private versionManager: VersionManager) { }
@@ -72,6 +74,43 @@ export class AutoUpdater {
             }),
         });
         this.scheduler.start();
+    }
+
+    /**
+     * Watch the manifest for installs written by another VS Code window: refresh through the
+     * install event and offer a reload. Skipped when the analyzers folder cannot be found.
+     */
+    startManifestWatcher(): void {
+        if (this.manifestWatcher || this.disposed) {
+            return;
+        }
+        const analyzersDir = getAnalyzersPath();
+        if (!analyzersDir) {
+            log.debug('AL analyzers folder not found. Not watching for installs from other windows.');
+            return;
+        }
+        this.manifestWatcher = new ManifestWatcher({
+            analyzersDir,
+            readSnapshot: () => snapshotOf(readManifest(analyzersDir)),
+            isInstalling: () => this.inFlightInstall !== undefined,
+            onExternalInstall: (snapshot) => this.handleExternalInstall(snapshot),
+        });
+    }
+
+    /**
+     * Another window installed ALCops: fire the install event (the status bar refreshes) and,
+     * when the AL extension runs in this window, offer a reload; otherwise a status message.
+     */
+    private handleExternalInstall(snapshot: ManifestSnapshot): void {
+        const version = snapshot.alcopsVersion;
+        log.info(`ALCops v${version} was installed by another window.`);
+        this._onDidInstallAnalyzers.fire(version);
+        void this.clearSkipIfInstalled(version);
+        if (getALExtension()?.isActive) {
+            void this.promptReload(version, `ALCops v${version} was installed in another window. Reload this window to activate it.`);
+        } else {
+            showStatusMessage(`ALCops v${version} installed in another window.`);
+        }
     }
 
     /**
@@ -131,6 +170,8 @@ export class AutoUpdater {
                 return outcome;
             }
 
+            // The manifest watcher must not report this window's own install as one from another window
+            this.manifestWatcher?.markOwnInstall();
             this._onDidInstallAnalyzers.fire(version);
             if (outcome.reloadRequired) {
                 // Not awaited: the install is done, so isBusy() clears while the prompt stays open
@@ -188,11 +229,12 @@ export class AutoUpdater {
      * Non-modal prompt to reload the window, so the AL Language server loads the new analyzers.
      * Never rejects.
      */
-    private async promptReload(version: string): Promise<void> {
+    private async promptReload(
+        version: string,
+        message = `ALCops v${version} installed. Reload the window to activate it. Other open windows with an AL project need a reload too.`
+    ): Promise<void> {
         try {
-            const choice = await vscode.window.showInformationMessage(
-                `ALCops v${version} installed. Reload the window to activate it. Other open windows with an AL project need a reload too.`,
-                RELOAD_WINDOW);
+            const choice = await vscode.window.showInformationMessage(message, RELOAD_WINDOW);
             if (choice === RELOAD_WINDOW) {
                 await vscode.commands.executeCommand('workbench.action.reloadWindow');
             }
@@ -447,6 +489,8 @@ export class AutoUpdater {
         this.disposed = true;
         this.scheduler?.dispose();
         this.scheduler = undefined;
+        this.manifestWatcher?.dispose();
+        this.manifestWatcher = undefined;
         this._onDidInstallAnalyzers.dispose();
     }
 }
