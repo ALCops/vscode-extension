@@ -17,8 +17,36 @@ const mocks = vi.hoisted(() => ({
     executeCommand: vi.fn(),
     getALExtension: vi.fn(),
     getAnalyzersPath: vi.fn(),
-    showTimedMessage: vi.fn(),
+    showStatusMessage: vi.fn(),
+    setStatusBarMessage: vi.fn(),
+    progressReport: vi.fn(),
+    withProgress: vi.fn(),
+    /** The cancellation token handed to the progress task; replaced in beforeEach. */
+    cancellation: undefined as unknown as FakeCancellation,
 }));
+
+interface FakeCancellation {
+    token: { isCancellationRequested: boolean; onCancellationRequested(listener: () => void): { dispose(): void } };
+    cancel(): void;
+}
+
+function createFakeCancellation(): FakeCancellation {
+    let listeners: Array<() => void> = [];
+    const token = {
+        isCancellationRequested: false,
+        onCancellationRequested(listener: () => void) {
+            listeners.push(listener);
+            return { dispose: () => { listeners = listeners.filter(l => l !== listener); } };
+        },
+    };
+    return {
+        token,
+        cancel() {
+            token.isCancellationRequested = true;
+            listeners.forEach(l => l());
+        },
+    };
+}
 
 vi.mock('vscode', () => {
     class EventEmitter<T> {
@@ -41,7 +69,8 @@ vi.mock('vscode', () => {
         window: {
             showInformationMessage: mocks.showInformationMessage,
             showErrorMessage: mocks.showErrorMessage,
-            withProgress: vi.fn(),
+            withProgress: mocks.withProgress,
+            setStatusBarMessage: mocks.setStatusBarMessage,
         },
         workspace: {
             getConfiguration: () => ({
@@ -79,14 +108,15 @@ vi.mock('../src/al-extension-handler.js', () => ({
 
 vi.mock('../src/utils.js', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../src/utils.js')>()),
-    showTimedMessage: mocks.showTimedMessage,
+    showStatusMessage: mocks.showStatusMessage,
 }));
 
 vi.mock('../src/logger.js', () => ({
     log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
 }));
 
-import { AutoUpdater } from '../src/auto-updater.js';
+import { AutoUpdater, createInstallProgressReporter } from '../src/auto-updater.js';
+import type { DownloadOptions } from '../src/downloader.js';
 import { VersionManager } from '../src/version-manager.js';
 
 const AL_VERSION = '18.0.1';
@@ -107,13 +137,23 @@ function createGlobalState(): vscode.Memento {
     } as vscode.Memento;
 }
 
+/** The versions passed to the downloader, one per call. */
+function downloadedVersions(): string[] {
+    return mocks.downloadALCopsAnalyzers.mock.calls.map(call => call[0] as string);
+}
+
+/** The progress messages reported to the notification, in order. */
+function progressMessages(): Array<{ message?: string; increment?: number }> {
+    return mocks.progressReport.mock.calls.map(call => call[0] as { message?: string; increment?: number });
+}
+
 /** Simulate an installed manifest (or none when version is null). */
 function setInstalled(version: string | null, alExtensionVersion = AL_VERSION): void {
     mocks.readManifest.mockReturnValue(version ? { alcopsVersion: version, alExtensionVersion } : null);
 }
 
-function installedTimedMessages(): string[] {
-    return mocks.showTimedMessage.mock.calls
+function installedStatusMessages(): string[] {
+    return mocks.showStatusMessage.mock.calls
         .map(call => call[0] as string)
         .filter(message => message.includes('installed successfully'));
 }
@@ -134,6 +174,9 @@ describe('AutoUpdater', () => {
         mocks.downloadALCopsAnalyzers.mockImplementation((version: string) => Promise.resolve({ kind: 'installed', version, reloadRequired: false }));
         mocks.executeCommand.mockResolvedValue(undefined);
         mocks.showInformationMessage.mockResolvedValue(undefined);
+        mocks.cancellation = createFakeCancellation();
+        mocks.withProgress.mockImplementation((_options: unknown, task: (progress: unknown, token: unknown) => unknown) =>
+            task({ report: mocks.progressReport }, mocks.cancellation.token));
         setInstalled('1.0.0');
 
         const context = { globalState: createGlobalState() } as unknown as vscode.ExtensionContext;
@@ -144,13 +187,12 @@ describe('AutoUpdater', () => {
     });
 
     describe('install outcome', () => {
-        it('installed: fires the event and shows the success toast', async () => {
+        it('installed: fires the event and shows the success status message', async () => {
             const outcome = await updater.install('2.0.0', { reason: 'test', interactive: true });
 
             expect(outcome).toEqual({ kind: 'installed', version: '2.0.0', reloadRequired: false });
             expect(installedEvents).toEqual(['2.0.0']);
-            expect(mocks.showTimedMessage).toHaveBeenCalledWith('ALCops: Installing v2.0.0...');
-            expect(mocks.showTimedMessage).toHaveBeenCalledWith('ALCops v2.0.0 installed successfully.');
+            expect(mocks.showStatusMessage.mock.calls).toEqual([['ALCops v2.0.0 installed successfully.']]);
             expect(mocks.showInformationMessage).not.toHaveBeenCalled();
         });
 
@@ -161,7 +203,7 @@ describe('AutoUpdater', () => {
 
             expect(outcome).toEqual({ kind: 'installed', version: '2.0.0', reloadRequired: true });
             expect(installedEvents).toEqual(['2.0.0']);
-            expect(installedTimedMessages()).toEqual([]);
+            expect(installedStatusMessages()).toEqual([]);
             expect(mocks.showInformationMessage).toHaveBeenCalledWith(
                 'ALCops v2.0.0 installed. Reload the window to activate it. Other open windows with an AL project need a reload too.',
                 'Reload Window');
@@ -207,7 +249,7 @@ describe('AutoUpdater', () => {
             const second = await updater.install('2.0.0', { reason: 'command', interactive: true });
 
             expect(second).toEqual({ kind: 'busy', version: '2.0.0' });
-            expect(mocks.showTimedMessage).toHaveBeenCalledWith('ALCops: an installation is already in progress.');
+            expect(mocks.showStatusMessage).toHaveBeenCalledWith('ALCops: an installation is already in progress.');
             expect(mocks.downloadALCopsAnalyzers).toHaveBeenCalledTimes(1);
 
             finish({ kind: 'installed', version: '2.0.0', reloadRequired: false });
@@ -227,7 +269,7 @@ describe('AutoUpdater', () => {
 
             expect(outcome).toEqual({ kind: 'installed', version: '2.0.0', reloadRequired: false });
             expect(installedEvents).toEqual(['2.0.0']);
-            expect(mocks.showTimedMessage).toHaveBeenCalledWith('ALCops v2.0.0 installed successfully.');
+            expect(mocks.showStatusMessage).toHaveBeenCalledWith('ALCops v2.0.0 installed successfully.');
             expect(mocks.showErrorMessage).not.toHaveBeenCalled();
         });
 
@@ -238,8 +280,121 @@ describe('AutoUpdater', () => {
 
             expect(outcome).toBeNull();
             expect(installedEvents).toEqual([]);
-            expect(installedTimedMessages()).toEqual([]);
+            expect(installedStatusMessages()).toEqual([]);
             expect(mocks.showErrorMessage).toHaveBeenCalledWith('Failed to install ALCops v2.0.0: boom');
+        });
+    });
+
+    describe('progress notification', () => {
+        it('shows a cancellable notification for every install, also non-interactive ones', async () => {
+            await updater.install('2.0.0', { reason: 'test', interactive: false });
+
+            expect(mocks.withProgress).toHaveBeenCalledTimes(1);
+            expect(mocks.withProgress.mock.calls[0][0]).toEqual({ location: 15, title: 'ALCops v2.0.0', cancellable: true });
+        });
+
+        it('reports the steps in order, with the download percentage', async () => {
+            mocks.downloadALCopsAnalyzers.mockImplementation((version: string, opts: DownloadOptions) => {
+                opts.onProgress?.({ step: 'downloading' });
+                opts.onProgress?.({ step: 'downloading', bytesReceived: 50, totalBytes: 100 });
+                opts.onProgress?.({ step: 'downloading', bytesReceived: 50, totalBytes: 100 });
+                opts.onProgress?.({ step: 'downloading', bytesReceived: 75, totalBytes: 100 });
+                opts.onProgress?.({ step: 'downloading', bytesReceived: 100, totalBytes: 100 });
+                opts.onProgress?.({ step: 'extracting' });
+                opts.onProgress?.({ step: 'installing' });
+                return Promise.resolve({ kind: 'installed', version, reloadRequired: false });
+            });
+
+            await updater.install('2.0.0', { reason: 'test', interactive: true });
+
+            expect(progressMessages()).toEqual([
+                { message: 'Downloading...' },
+                { message: 'Downloading... 50%', increment: 50 },
+                { message: 'Downloading... 75%', increment: 25 },
+                { message: 'Downloading... 100%', increment: 25 },
+                { message: 'Extracting...' },
+                { message: 'Installing...' },
+            ]);
+        });
+
+        it('shows the downloaded size without an increment when the total size is unknown', async () => {
+            mocks.downloadALCopsAnalyzers.mockImplementation((version: string, opts: DownloadOptions) => {
+                opts.onProgress?.({ step: 'downloading', bytesReceived: 1572864 });
+                return Promise.resolve({ kind: 'installed', version, reloadRequired: false });
+            });
+
+            await updater.install('2.0.0', { reason: 'test', interactive: true });
+
+            expect(progressMessages()).toEqual([{ message: 'Downloading... 1.5 MB' }]);
+        });
+    });
+
+    describe('cancel', () => {
+        /** The downloader resolves `cancelled` as soon as its signal is aborted. */
+        function downloadUntilAborted(): void {
+            mocks.downloadALCopsAnalyzers.mockImplementationOnce((version: string, opts: DownloadOptions) =>
+                new Promise((resolve) => {
+                    opts.signal?.addEventListener('abort', () => resolve({ kind: 'cancelled', version }));
+                }));
+        }
+
+        it('returns cancelled without event, messages or skip clearing', async () => {
+            await versionManager.setSkippedVersion('2.0.0');
+            downloadUntilAborted();
+
+            const running = updater.install('2.0.0', { reason: 'test', interactive: true });
+            expect(updater.isBusy()).toBe(true);
+            mocks.cancellation.cancel();
+            const outcome = await running;
+
+            expect(outcome).toEqual({ kind: 'cancelled', version: '2.0.0' });
+            expect(progressMessages()).toContainEqual({ message: 'Cancelling...' });
+            expect(installedEvents).toEqual([]);
+            expect(mocks.showInformationMessage).not.toHaveBeenCalled();
+            expect(mocks.showErrorMessage).not.toHaveBeenCalled();
+            expect(mocks.showStatusMessage).not.toHaveBeenCalled();
+            expect(versionManager.getSkippedVersion()).toBe('2.0.0');
+            expect(updater.isBusy()).toBe(false);
+
+            // The next install downloads again
+            mocks.cancellation = createFakeCancellation();
+            expect(await updater.install('2.0.0', { reason: 'again', interactive: true }))
+                .toEqual({ kind: 'installed', version: '2.0.0', reloadRequired: false });
+            expect(downloadedVersions()).toEqual(['2.0.0', '2.0.0']);
+        });
+
+        it('aborts right away when the notification was cancelled before the download started', async () => {
+            mocks.cancellation.cancel();
+            mocks.downloadALCopsAnalyzers.mockImplementationOnce((version: string, opts: DownloadOptions) =>
+                Promise.resolve(opts.signal?.aborted ? { kind: 'cancelled', version } : { kind: 'installed', version, reloadRequired: false }));
+
+            const outcome = await updater.install('2.0.0', { reason: 'test', interactive: true });
+
+            expect(outcome).toEqual({ kind: 'cancelled', version: '2.0.0' });
+        });
+
+        it('a cancelled legacy pending install stops the startup chain and is cleared', async () => {
+            mocks.getLegacyPendingUpdate.mockReturnValue('1.5.0');
+            setInstalled('1.0.0', '17.0.0'); // reinstall would also be needed
+            mocks.cancellation.cancel();
+            mocks.downloadALCopsAnalyzers.mockResolvedValueOnce({ kind: 'cancelled', version: '1.5.0' });
+
+            await updater.performStartupChecks();
+
+            expect(downloadedVersions()).toEqual(['1.5.0']);
+            expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
+            expect(mocks.clearLegacyPendingUpdate).toHaveBeenCalledWith('/al/bin');
+        });
+
+        it('a cancelled reinstall stops the startup chain', async () => {
+            setInstalled('1.0.0', '17.0.0');
+            mocks.downloadALCopsAnalyzers.mockResolvedValueOnce({ kind: 'cancelled', version: '1.0.0' });
+
+            await updater.performStartupChecks();
+
+            expect(downloadedVersions()).toEqual(['1.0.0']);
+            expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
+            expect(installedEvents).toEqual([]);
         });
     });
 
@@ -325,7 +480,7 @@ describe('AutoUpdater', () => {
 
             expect(mocks.showInformationMessage).toHaveBeenCalledWith(
                 'ALCops update available: 1.0.0 → 2.0.0', 'Install Now', 'Skip This Version');
-            expect(mocks.downloadALCopsAnalyzers).toHaveBeenCalledWith('2.0.0');
+            expect(downloadedVersions()).toEqual(['2.0.0']);
             expect(installedEvents).toEqual(['2.0.0']);
         });
     });
@@ -337,7 +492,7 @@ describe('AutoUpdater', () => {
 
             await updater.checkUpdatesManually();
 
-            expect(mocks.showTimedMessage).toHaveBeenCalledWith('ALCops is up to date (v1.0.0)');
+            expect(mocks.showStatusMessage).toHaveBeenCalledWith('ALCops is up to date (v1.0.0)');
             expect(versionManager.getLastCheckTime()).toBeTypeOf('number');
             expect(mocks.showInformationMessage).not.toHaveBeenCalled();
         });
@@ -377,7 +532,7 @@ describe('AutoUpdater', () => {
             await updater.performStartupChecks();
 
             expect(mocks.downloadALCopsAnalyzers).toHaveBeenCalledTimes(1);
-            expect(mocks.downloadALCopsAnalyzers).toHaveBeenCalledWith('1.5.0');
+            expect(downloadedVersions()).toEqual(['1.5.0']);
             expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
             expect(mocks.clearLegacyPendingUpdate).toHaveBeenCalledWith('/al/bin');
         });
@@ -389,7 +544,7 @@ describe('AutoUpdater', () => {
 
             await updater.performStartupChecks();
 
-            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['1.5.0'], ['1.0.0']]);
+            expect(downloadedVersions()).toEqual(['1.5.0', '1.0.0']);
             expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
             expect(mocks.clearLegacyPendingUpdate).toHaveBeenCalledWith('/al/bin');
             const clearOrder = mocks.clearLegacyPendingUpdate.mock.invocationCallOrder[0];
@@ -413,7 +568,7 @@ describe('AutoUpdater', () => {
 
             await updater.performStartupChecks();
 
-            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['1.0.0']]);
+            expect(downloadedVersions()).toEqual(['1.0.0']);
             expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
         });
 
@@ -424,7 +579,7 @@ describe('AutoUpdater', () => {
             await updater.performStartupChecks();
 
             expect(mocks.verifyAnalyzerInstallation).toHaveBeenCalledWith('/al/bin');
-            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['1.0.0']]);
+            expect(downloadedVersions()).toEqual(['1.0.0']);
             expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
         });
 
@@ -434,7 +589,7 @@ describe('AutoUpdater', () => {
 
             await updater.performStartupChecks();
 
-            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['2.0.0']]);
+            expect(downloadedVersions()).toEqual(['2.0.0']);
             expect(versionManager.isNewVersionAvailable('2.0.0')).toBe(true);
         });
 
@@ -444,7 +599,7 @@ describe('AutoUpdater', () => {
 
             await updater.performStartupChecks();
 
-            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['2.0.0']]);
+            expect(downloadedVersions()).toEqual(['2.0.0']);
         });
 
         it('runs the update check last when nothing else is needed', async () => {
@@ -468,7 +623,7 @@ describe('AutoUpdater', () => {
 
             expect(mocks.downloadALCopsAnalyzers).toHaveBeenCalledTimes(1);
             expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
-            expect(mocks.showTimedMessage).not.toHaveBeenCalled();
+            expect(mocks.showStatusMessage).not.toHaveBeenCalled();
             expect(mocks.clearLegacyPendingUpdate).toHaveBeenCalledWith('/al/bin');
 
             finish({ kind: 'installed', version: '2.0.0', reloadRequired: false });
@@ -500,7 +655,7 @@ describe('AutoUpdater', () => {
             await updater.performStartupChecks();
 
             expect(mocks.showInformationMessage).not.toHaveBeenCalled();
-            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['2.0.0']]);
+            expect(downloadedVersions()).toEqual(['2.0.0']);
         });
 
         it('records the check time before querying, also when the query fails', async () => {
@@ -530,7 +685,7 @@ describe('AutoUpdater', () => {
 
             await updater.performStartupChecks();
 
-            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['2.0.0']]);
+            expect(downloadedVersions()).toEqual(['2.0.0']);
         });
 
         it('legacy automaticUpdates: false disables the check', async () => {
@@ -611,7 +766,7 @@ describe('AutoUpdater', () => {
 
             await vi.advanceTimersByTimeAsync(DUE);
 
-            expect(mocks.downloadALCopsAnalyzers.mock.calls).toEqual([['2.0.0']]);
+            expect(downloadedVersions()).toEqual(['2.0.0']);
             expect(installedEvents).toEqual(['2.0.0']);
         });
 
@@ -690,5 +845,46 @@ describe('AutoUpdater', () => {
             expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
             expect(mocks.downloadALCopsAnalyzers).not.toHaveBeenCalled();
         });
+    });
+});
+
+describe('createInstallProgressReporter', () => {
+    it('reports only increasing percentages and clamps at 100%', () => {
+        const report = vi.fn();
+        const reporter = createInstallProgressReporter({ report });
+
+        reporter({ step: 'downloading', bytesReceived: 10, totalBytes: 40 });
+        reporter({ step: 'downloading', bytesReceived: 10, totalBytes: 40 });
+        reporter({ step: 'downloading', bytesReceived: 60, totalBytes: 40 });
+        reporter({ step: 'downloading', bytesReceived: 80, totalBytes: 40 });
+
+        expect(report.mock.calls).toEqual([
+            [{ message: 'Downloading... 25%', increment: 25 }],
+            [{ message: 'Downloading... 100%', increment: 75 }],
+        ]);
+    });
+
+    it('reports the size per 0.1 MB without a total size', () => {
+        const report = vi.fn();
+        const reporter = createInstallProgressReporter({ report });
+
+        reporter({ step: 'downloading', bytesReceived: 0 });
+        reporter({ step: 'downloading', bytesReceived: 1000 });
+        reporter({ step: 'downloading', bytesReceived: 2 * 1024 * 1024 });
+
+        expect(report.mock.calls).toEqual([
+            [{ message: 'Downloading... 0.0 MB' }],
+            [{ message: 'Downloading... 2.0 MB' }],
+        ]);
+    });
+
+    it('reports the extracting and installing steps', () => {
+        const report = vi.fn();
+        const reporter = createInstallProgressReporter({ report });
+
+        reporter({ step: 'extracting' });
+        reporter({ step: 'installing' });
+
+        expect(report.mock.calls).toEqual([[{ message: 'Extracting...' }], [{ message: 'Installing...' }]]);
     });
 });

@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import { CodeAnalyzersManager } from './code-analyzers-manager.js';
 import { getAnalyzersPath } from './al-extension-handler.js';
-import { showTimedMessage } from './utils.js';
+import { showStatusMessage } from './utils.js';
 import { log } from './logger.js';
 import { gatherVersionInfo, formatTooltipMarkdown, VersionInfo } from './version-info.js';
 
@@ -219,7 +219,7 @@ export class StatusBarManager {
             const message = count === 0
                 ? 'All Code Analyzers have been disabled.'
                 : `Selected ${count} Code Analyzer${count === 1 ? '' : 's'}.`;
-            showTimedMessage(message);
+            showStatusMessage(message);
         } catch (error) {
             void vscode.window.showErrorMessage(`Failed to update Code Analyzers: ${String(error)}`);
             log.error('Error updating Code Analyzers:', error);

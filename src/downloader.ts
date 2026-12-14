@@ -84,12 +84,13 @@ export async function queryLatestVersion(channel: 'stable' | 'beta' | 'alpha'): 
 function httpsGetWithRedirects(
     url: string,
     callback: (response: http.IncomingMessage) => void,
-    onError: (err: Error) => void
+    onError: (err: Error) => void,
+    signal?: AbortSignal
 ): void {
-    https.get(url, { headers: { 'User-Agent': getUserAgent() } }, (response) => {
+    https.get(url, { headers: { 'User-Agent': getUserAgent() }, signal }, (response) => {
         if (response.statusCode === 301 || response.statusCode === 302) {
             const redirectUrl = response.headers.location;
-            if (redirectUrl) { httpsGetWithRedirects(redirectUrl, callback, onError); return; }
+            if (redirectUrl) { httpsGetWithRedirects(redirectUrl, callback, onError, signal); return; }
         }
         callback(response);
     }).on('error', onError);
@@ -198,21 +199,42 @@ export async function queryNuGetRegistration(packageId: string): Promise<Registr
 }
 
 /**
- * Result of a successful install. Errors are thrown, not returned.
- * `reloadRequired` is true when the AL Language extension was active: its language server
- * keeps the old analyzers loaded until the window is reloaded.
+ * Result of an install. Errors are thrown, not returned.
+ * - `installed`: `reloadRequired` is true when the AL Language extension was active: its
+ *   language server keeps the old analyzers loaded until the window is reloaded.
+ * - `cancelled`: the download was cancelled through the signal; nothing was changed.
  */
-export type InstallOutcome = { kind: 'installed'; version: string; reloadRequired: boolean };
+export type InstallOutcome =
+    | { kind: 'installed'; version: string; reloadRequired: boolean }
+    | { kind: 'cancelled'; version: string };
 
-export async function downloadALCopsAnalyzers(version: string): Promise<InstallOutcome> {
+/** The steps of an install, in order. Only `downloading` can be cancelled. */
+export type InstallStep = 'downloading' | 'extracting' | 'installing';
+
+/** Progress of an install. The byte counts are only set while downloading. */
+export interface InstallProgress {
+    step: InstallStep;
+    bytesReceived?: number;
+    /** Undefined when the server sent no usable `content-length`. */
+    totalBytes?: number;
+}
+
+/** Options of {@link downloadALCopsAnalyzers}. */
+export interface DownloadOptions {
+    /** Aborting it cancels the download. Ignored once the download has finished. */
+    signal?: AbortSignal;
+    onProgress?: (progress: InstallProgress) => void;
+}
+
+export async function downloadALCopsAnalyzers(version: string, opts: DownloadOptions = {}): Promise<InstallOutcome> {
     // Use mutex to ensure only one installation at a time - prevents race conditions
-    return installationMutex.withLock(() => downloadALCopsAnalyzersInternal(version));
+    return installationMutex.withLock(() => downloadALCopsAnalyzersInternal(version, opts));
 }
 
 /**
  * Internal implementation (wrapped by mutex)
  */
-async function downloadALCopsAnalyzersInternal(version: string): Promise<InstallOutcome> {
+async function downloadALCopsAnalyzersInternal(version: string, opts: DownloadOptions): Promise<InstallOutcome> {
     const lowerPackageName = PACKAGE_NAME.toLowerCase();
     const lowerVersion = version.toLowerCase();
     const downloadUrl = `https://api.nuget.org/v3-flatcontainer/${lowerPackageName}/${lowerVersion}/${lowerPackageName}.${lowerVersion}.nupkg`;
@@ -235,12 +257,24 @@ async function downloadALCopsAnalyzersInternal(version: string): Promise<Install
         fs.mkdirSync(tempDir, { recursive: true });
 
         const packagePath = path.join(tempDir, `${PACKAGE_NAME}.nupkg`);
-        await downloadFile(downloadUrl, packagePath);
+        opts.onProgress?.({ step: 'downloading' });
+        const result = await downloadFile(downloadUrl, packagePath, {
+            signal: opts.signal,
+            onProgress: (bytesReceived, totalBytes) => opts.onProgress?.({ step: 'downloading', bytesReceived, totalBytes }),
+        });
+        // Also covers a cancel that arrives between the end of the download and this check.
+        // After this point a cancel request is ignored: the remaining steps are short and
+        // staging rolls back on failure. The finally block removes the temp directory.
+        if (result === 'cancelled' || opts.signal?.aborted) {
+            return { kind: 'cancelled', version };
+        }
 
+        opts.onProgress?.({ step: 'extracting' });
         const extractTempPath = path.join(tempDir, 'extracted');
         fs.mkdirSync(extractTempPath, { recursive: true });
         await extractZip(packagePath, extractTempPath);
 
+        opts.onProgress?.({ step: 'installing' });
         // Resolve which lib folder to use based on the AL extension's target framework
         const targetFramework = await getTargetFramework(targetPath);
         const libFolderName = findMatchingLibFolder(extractTempPath, targetFramework);
@@ -300,23 +334,98 @@ export function formatStagingError(result: StagingResult): string {
     return message;
 }
 
+/** Options of {@link downloadFile}. */
+export interface DownloadFileOptions {
+    /** Aborting it cancels the download and removes the partial file. */
+    signal?: AbortSignal;
+    /** Called for every received chunk. `totalBytes` is undefined without a usable `content-length`. */
+    onProgress?: (bytesReceived: number, totalBytes: number | undefined) => void;
+}
+
 /**
- * Download a file from a URL
+ * Download a file from a URL. Exported for unit tests.
+ *
+ * Resolves `'cancelled'` when the signal is aborted (before or during the download), and
+ * rejects on any other failure. In both cases the promise settles only after the partial
+ * file has been removed.
  */
-function downloadFile(url: string, filePath: string): Promise<void> {
+export function downloadFile(url: string, filePath: string, opts: DownloadFileOptions = {}): Promise<'completed' | 'cancelled'> {
+    const { signal, onProgress } = opts;
+    if (signal?.aborted) {
+        return Promise.resolve('cancelled');
+    }
+
     return new Promise((resolve, reject) => {
         const file = fs.createWriteStream(filePath);
-        const cleanup = (err: Error) => { file.destroy(); fs.unlink(filePath, () => { }); reject(err); };
-        httpsGetWithRedirects(url, (response) => {
-            if (response.statusCode !== 200) {
-                file.destroy();
-                reject(new Error(`Failed to download file. Status: ${response.statusCode}`));
+        let activeResponse: http.IncomingMessage | undefined;
+        // One cancel can surface several times (our abort listener, the request's AbortError,
+        // an error on the response); only the first one settles the promise.
+        let settled = false;
+
+        const settle = (): boolean => {
+            if (settled) {
+                return false;
+            }
+            settled = true;
+            signal?.removeEventListener('abort', onAbort);
+            return true;
+        };
+
+        const fail = (err: Error): void => {
+            if (!settle()) {
                 return;
             }
+            activeResponse?.unpipe(file);
+            activeResponse?.destroy();
+            // Remove the file only once the stream has closed (an open handle blocks the delete on Windows).
+            // Cancellation is detected through the signal, never through the error.
+            const removeFile = (): void => fs.rm(filePath, { force: true }, () => {
+                if (signal?.aborted) {
+                    resolve('cancelled');
+                } else {
+                    reject(err);
+                }
+            });
+            if (file.closed) {
+                removeFile();
+            } else {
+                file.once('close', removeFile);
+                file.destroy();
+            }
+        };
+
+        // Settles the promise even when the request callback never fires
+        const onAbort = (): void => fail(new Error('Download cancelled'));
+        signal?.addEventListener('abort', onAbort, { once: true });
+
+        file.on('error', fail);
+
+        httpsGetWithRedirects(url, (response) => {
+            if (settled) {
+                response.destroy();
+                return;
+            }
+            activeResponse = response;
+            if (response.statusCode !== 200) {
+                fail(new Error(`Failed to download file. Status: ${response.statusCode}`));
+                return;
+            }
+
+            const contentLength = Number(response.headers['content-length']);
+            const totalBytes = Number.isFinite(contentLength) && contentLength > 0 ? contentLength : undefined;
+            let bytesReceived = 0;
+            response.on('data', (chunk: Buffer) => {
+                bytesReceived += chunk.length;
+                onProgress?.(bytesReceived, totalBytes);
+            });
+            response.on('error', fail);
+            file.on('finish', () => file.close(() => {
+                if (settle()) {
+                    resolve('completed');
+                }
+            }));
             response.pipe(file);
-            file.on('finish', () => file.close(() => resolve()));
-            file.on('error', cleanup);
-        }, cleanup);
+        }, fail, signal);
     });
 }
 

@@ -56,7 +56,7 @@ npm ci
 │   ├── fix-all-progress.ts       # Pure helpers for fix-all progress (scope, edit counts, messages)
 │   ├── logger.ts                 # "ALCops" log output channel and logging facade
 │   ├── version-info.ts           # Gathers version info for the status bar tooltip, clipboard and log banners
-│   └── utils.ts                  # Shared helpers (formatError, showTimedMessage)
+│   └── utils.ts                  # Shared helpers (formatError, showStatusMessage)
 ├── dist/                         # esbuild output (gitignored)
 ├── esbuild.mjs                   # Bundle configuration
 ├── eslint.config.mjs             # ESLint flat config

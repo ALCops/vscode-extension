@@ -7,7 +7,7 @@ import { StatusBarManager } from './status-bar-manager.js';
 import { CodeActionProgressTracker } from './code-action-progress.js';
 import { initLogger, log } from './logger.js';
 import { gatherVersionInfo, formatClipboardText, formatVersionBanner } from './version-info.js';
-import { showTimedMessage } from './utils.js';
+import { showStatusMessage } from './utils.js';
 import { migrateLegacySettings } from './settings.js';
 
 // This method is called when your extension is activated
@@ -55,7 +55,7 @@ export function activate(context: vscode.ExtensionContext) {
     const copyVersionInfoDisposable = vscode.commands.registerCommand('alcops.copyVersionInfo', async () => {
         try {
             await vscode.env.clipboard.writeText(formatClipboardText(gatherVersionInfo()));
-            showTimedMessage('ALCops version information copied to clipboard.');
+            showStatusMessage('ALCops version information copied to clipboard.');
         } catch (error) {
             log.error('Copy version information command failed:', error);
         }

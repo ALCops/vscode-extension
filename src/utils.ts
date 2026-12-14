@@ -1,4 +1,8 @@
 import * as vscode from 'vscode';
+import { log } from './logger.js';
+
+/** How long a status message stays in the status bar. */
+const STATUS_MESSAGE_TIMEOUT_MS = 5000;
 
 /**
  * Format an unknown error value into a human-readable string
@@ -8,16 +12,12 @@ export function formatError(error: unknown): string {
 }
 
 /**
- * Show an informational notification that automatically dismisses after a timeout.
- * Intended for pure status messages that require no user action.
- * Uses the standard withProgress pattern so the toast closes on its own.
+ * Show a status message that needs no user action: logged in the ALCops output channel
+ * and shown in the status bar for a few seconds.
  *
- * @param message    The message to display.
- * @param timeoutMs  How long (ms) before the notification is dismissed. Defaults to 5000.
+ * @param message The message to display.
  */
-export function showTimedMessage(message: string, timeoutMs = 5000): void {
-    void vscode.window.withProgress(
-        { location: vscode.ProgressLocation.Notification, title: message },
-        () => new Promise<void>(resolve => setTimeout(resolve, timeoutMs))
-    );
+export function showStatusMessage(message: string): void {
+    log.info(message);
+    vscode.window.setStatusBarMessage(message, STATUS_MESSAGE_TIMEOUT_MS);
 }
