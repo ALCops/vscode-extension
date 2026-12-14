@@ -11,6 +11,8 @@ import { UpdateScheduler } from './update-scheduler.js';
 import { formatUpdateMessage, showUpdatePrompt, type UpdatePromptChoice } from './update-prompt.js';
 
 const RELOAD_WINDOW = 'Reload Window';
+/** Shown by the commands without the AL extension; the MCP server (a companion) still proceeds. */
+const AL_EXTENSION_REQUIRED = 'The ALCops analyzers need the AL Language extension (ms-dynamics-smb.al). Install it to use them.';
 
 /**
  * Result of {@link AutoUpdater.install}: the downloader's outcome, or `busy` when the
@@ -256,11 +258,9 @@ export class AutoUpdater {
                 cleanupAsideFolders(analyzerPath);
             }
 
-            if (await this.handleLegacyPendingUpdate()) {
-                return;
-            }
-
-            if (await this.ensureValidInstallation()) {
+            // A handled pending install or reinstall ends the analyzers' chain, not the companions' check
+            if (await this.handleLegacyPendingUpdate() || await this.ensureValidInstallation()) {
+                await this.runCompanionChecks({ periodic: false, manual: false });
                 return;
             }
 
@@ -279,7 +279,7 @@ export class AutoUpdater {
             return true;
         }
         if (interactive) {
-            void vscode.window.showInformationMessage('ALCops requires the AL Language extension (ms-dynamics-smb.al) to be installed.');
+            void vscode.window.showInformationMessage(AL_EXTENSION_REQUIRED);
         } else {
             log.info('AL extension is not installed. Skipping ALCops startup checks.');
         }

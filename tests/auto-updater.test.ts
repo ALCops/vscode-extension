@@ -673,7 +673,7 @@ describe('AutoUpdater', () => {
             mocks.getALExtension.mockReturnValue(undefined);
         });
 
-        const message = 'ALCops requires the AL Language extension (ms-dynamics-smb.al) to be installed.';
+        const message = 'The ALCops analyzers need the AL Language extension (ms-dynamics-smb.al). Install it to use them.';
 
         it('install command shows the info message and does not download', async () => {
             await updater.installLatestVersion();
@@ -749,6 +749,29 @@ describe('AutoUpdater companions', () => {
 
         expect(order).toEqual([
             'analyzers prompt: ALCops update available: 1.0.0 → 2.0.0',
+            'companion check {"periodic":false,"manual":false}',
+        ]);
+    });
+
+    it('startup: checks the companion once after a reinstall ends the analyzers chain', async () => {
+        setInstalled('1.0.0', '17.0.0'); // AL extension changed: reinstall
+
+        await updater.performStartupChecks();
+
+        expect(order).toEqual([
+            'analyzers install 1.0.0',
+            'companion check {"periodic":false,"manual":false}',
+        ]);
+        expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
+    });
+
+    it('startup: checks the companion once after a legacy pending install', async () => {
+        mocks.getLegacyPendingUpdate.mockReturnValue('1.5.0');
+
+        await updater.performStartupChecks();
+
+        expect(order).toEqual([
+            'analyzers install 1.5.0',
             'companion check {"periodic":false,"manual":false}',
         ]);
     });
@@ -834,7 +857,7 @@ describe('AutoUpdater companions', () => {
         it('manual: still checks the companion, not the analyzers', async () => {
             await updater.checkUpdatesManually();
 
-            expect(mocks.showInformationMessage).toHaveBeenCalledWith('ALCops requires the AL Language extension (ms-dynamics-smb.al) to be installed.');
+            expect(mocks.showInformationMessage).toHaveBeenCalledWith('The ALCops analyzers need the AL Language extension (ms-dynamics-smb.al). Install it to use them.');
             expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
             expect(companion.checkForUpdates).toHaveBeenCalledWith({ periodic: false, manual: true });
         });
