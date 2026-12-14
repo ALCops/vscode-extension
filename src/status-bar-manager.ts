@@ -4,6 +4,7 @@ import { getAnalyzersPath } from './al-extension-handler.js';
 import { showTimedMessage } from './utils.js';
 import { log } from './logger.js';
 import { gatherVersionInfo, formatTooltipMarkdown, VersionInfo } from './version-info.js';
+import type { McpServerManager } from './mcp/mcp-server-manager.js';
 
 export class StatusBarManager {
     private statusBarItem: vscode.StatusBarItem;
@@ -12,7 +13,11 @@ export class StatusBarManager {
     /** Cached so the tooltip does not re-read the manifest on every editor switch. */
     private versionInfo: VersionInfo | null = null;
 
-    constructor(context: vscode.ExtensionContext, onDidInstallAnalyzers: vscode.Event<string>) {
+    constructor(
+        context: vscode.ExtensionContext,
+        onDidInstallAnalyzers: vscode.Event<string>,
+        private readonly mcpServerManager?: McpServerManager,
+    ) {
         // Create status bar item on the left side, before the language mode
         this.statusBarItem = vscode.window.createStatusBarItem(
             vscode.StatusBarAlignment.Left,
@@ -61,6 +66,14 @@ export class StatusBarManager {
         });
 
         this.disposables.push(selectDisposable, editorChangeDisposable, configChangeDisposable, installDisposable);
+
+        // The MCP server state changed (install, settings, folders): rebuild the tooltip
+        if (mcpServerManager) {
+            this.disposables.push(mcpServerManager.onDidChange(() => {
+                this.versionInfo = null;
+                this.updateStatusBar();
+            }));
+        }
         context.subscriptions.push(...this.disposables);
 
         // Initial status bar update
@@ -86,10 +99,10 @@ export class StatusBarManager {
 
     /**
      * Version information for the tooltip, read once and cached until an
-     * installation completes or the version channel changes.
+     * installation completes, the version channel changes or the MCP server state changes.
      */
     private getVersionInfo(): VersionInfo {
-        this.versionInfo ??= gatherVersionInfo();
+        this.versionInfo ??= gatherVersionInfo(this.mcpServerManager?.getVersionState() ?? null);
         return this.versionInfo;
     }
 

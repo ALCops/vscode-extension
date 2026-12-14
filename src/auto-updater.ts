@@ -52,14 +52,18 @@ export class AutoUpdater {
     private scheduler: UpdateScheduler | undefined;
     private disposed = false;
 
-    constructor(private versionManager: VersionManager) { }
+    /**
+     * @param companions Packages whose update checks ride on this one (the MCP server). They run
+     *        after the analyzers' check, and only when the AL extension is installed.
+     */
+    constructor(private versionManager: VersionManager, private readonly companions: readonly UpdateCompanion[] = []) { }
 
     /**
-     * True while an update prompt is open or an install is running.
+     * True while an update prompt is open or an install is running, here or in a companion.
      * The periodic check is skipped then, so it never opens a second prompt.
      */
     isBusy(): boolean {
-        return this.openPrompts > 0 || this.inFlightInstall !== undefined;
+        return this.openPrompts > 0 || this.inFlightInstall !== undefined || this.companions.some(c => c.isBusy());
     }
 
     /**
@@ -175,19 +179,39 @@ export class AutoUpdater {
     }
 
     /**
-     * Install the latest version from the configured channel (install command)
+     * Install the latest version from the configured channel (install command), then let the
+     * companions install theirs.
      */
     async installLatestVersion(): Promise<void> {
+        if (!this.requireALExtension(true)) {
+            return;
+        }
         const latestVersion = await this.resolveVersionForCommand();
         if (latestVersion) {
             await this.install(latestVersion, { reason: 'install command', interactive: true });
         }
+        for (const companion of this.companions) {
+            try {
+                await companion.installLatest();
+            } catch (error) {
+                log.error('Install command of an update companion failed:', error);
+            }
+        }
     }
 
     /**
-     * Manually check for updates (check updates command). Ignores a skipped version.
+     * Manually check for updates (check updates command), then let the companions check theirs.
+     * Ignores a skipped version.
      */
     async checkUpdatesManually(): Promise<void> {
+        if (!this.requireALExtension(true)) {
+            return;
+        }
+        await this.checkAnalyzersManually();
+        await this.runCompanionChecks({ periodic: false, manual: true });
+    }
+
+    private async checkAnalyzersManually(): Promise<void> {
         try {
             const latestVersion = await this.resolveVersionForCommand();
             if (!latestVersion) {
@@ -204,6 +228,17 @@ export class AutoUpdater {
             await this.promptForUpdate(latestVersion, { manual: true });
         } catch (error) {
             void vscode.window.showErrorMessage(`Failed to check for updates: ${formatError(error)}`);
+        }
+    }
+
+    /** Run the companions' update checks one after the other; a failing companion is logged. */
+    private async runCompanionChecks(opts: { periodic: boolean; manual: boolean }): Promise<void> {
+        for (const companion of this.companions) {
+            try {
+                await companion.checkForUpdates(opts);
+            } catch (error) {
+                log.error('Update check of an update companion failed:', error);
+            }
         }
     }
 
@@ -261,12 +296,9 @@ export class AutoUpdater {
     }
 
     /**
-     * Shared preamble of the commands: require the AL extension, then resolve the latest version.
+     * Shared preamble of the commands (after the AL extension check): resolve the latest version.
      */
     private async resolveVersionForCommand(): Promise<string | null> {
-        if (!this.requireALExtension(true)) {
-            return null;
-        }
         const latestVersion = await this.resolveTargetVersion();
         if (!latestVersion) {
             void vscode.window.showErrorMessage('Could not determine latest ALCops version');
@@ -327,8 +359,8 @@ export class AutoUpdater {
     }
 
     /**
-     * Perform the automatic update check, honouring the update settings.
-     * A skipped version is never offered or auto-installed.
+     * Perform the automatic update check, honouring the update settings, then the companions'
+     * checks on the same claimed slot. A skipped version is never offered or auto-installed.
      */
     private async performUpdateCheck(opts: { periodic: boolean }): Promise<void> {
         if (getUpdateSettings().mode === 'manual' || !this.versionManager.shouldCheckForUpdates()) {
@@ -339,6 +371,16 @@ export class AutoUpdater {
         // skip this round. A failed query then waits a full interval.
         await this.versionManager.setLastCheckTime();
 
+        try {
+            await this.checkAnalyzersUpdate(opts);
+        } catch (error) {
+            log.error('Error during the ALCops update check:', error);
+        }
+        await this.runCompanionChecks({ periodic: opts.periodic, manual: false });
+    }
+
+    /** The analyzers' part of {@link performUpdateCheck}. */
+    private async checkAnalyzersUpdate(opts: { periodic: boolean }): Promise<void> {
         const latestVersion = await this.resolveTargetVersion();
         if (!latestVersion) {
             log.info('Could not determine latest ALCops version');
