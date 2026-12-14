@@ -375,12 +375,14 @@ export function downloadFile(url: string, filePath: string, opts: DownloadFileOp
             if (!settle()) {
                 return;
             }
+            // Cancellation is detected through the signal, never through the error. Read it now:
+            // a cancel during the cleanup below must not turn a real failure into a cancel.
+            const cancelled = signal?.aborted === true;
             activeResponse?.unpipe(file);
             activeResponse?.destroy();
             // Remove the file only once the stream has closed (an open handle blocks the delete on Windows).
-            // Cancellation is detected through the signal, never through the error.
             const removeFile = (): void => fs.rm(filePath, { force: true }, () => {
-                if (signal?.aborted) {
+                if (cancelled) {
                     resolve('cancelled');
                 } else {
                     reject(err);

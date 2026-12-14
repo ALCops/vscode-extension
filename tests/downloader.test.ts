@@ -568,6 +568,21 @@ describe('downloadFile', () => {
         expect(fs.existsSync(filePath)).toBe(false);
     });
 
+    it('still rejects a failure when the user cancels during its cleanup', async () => {
+        const controller = new AbortController();
+        mockHttpsGet.mockImplementation((_url: unknown, _opts: unknown, cb: HttpsGetCallback) => {
+            cb(createStreamResponse(404));
+            return createFakeRequest();
+        });
+
+        // The 404 starts the cleanup synchronously; the file is removed asynchronously afterwards
+        const download = downloadFile('https://example.com/p.nupkg', filePath, { signal: controller.signal });
+        controller.abort();
+
+        await expect(download).rejects.toThrow('Status: 404');
+        expect(fs.existsSync(filePath)).toBe(false);
+    });
+
     it('passes the signal to every request of a redirect', async () => {
         const controller = new AbortController();
         mockHttpsGet.mockImplementation((url: string, _opts: unknown, cb: HttpsGetCallback) => {
