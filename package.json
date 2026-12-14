@@ -173,13 +173,13 @@
         },
         "alcops.mcp.serverPath": {
           "type": "string",
-          "scope": "machine-overridable",
+          "scope": "machine",
           "default": "",
           "markdownDescription": "Path to an `alcops-mcp` executable to use instead of the managed install, for example a local build. When set, ALCops skips the .NET SDK check, the install and the updates of the MCP server."
         },
         "alcops.mcp.devToolsPath": {
           "type": "string",
-          "scope": "machine-overridable",
+          "scope": "machine",
           "default": "",
           "markdownDescription": "Folder with the AL development tools (the compiler DLLs and `almcp`) the MCP server uses. Leave empty to use the AL Language extension's `bin` folder, or to let the server find the tools itself."
         },

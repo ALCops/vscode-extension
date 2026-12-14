@@ -19,6 +19,11 @@ vi.mock('vscode', () => ({
     workspace: {
         getConfiguration: () => ({
             inspect: (key: string) => (key in mocks.config ? { key, ...mocks.config[key] } : undefined),
+            // Effective value: the most specific scope wins
+            get: (key: string) => {
+                const value = mocks.config[key];
+                return value ? value.workspaceFolderValue ?? value.workspaceValue ?? value.globalValue : undefined;
+            },
             update: mocks.update,
         }),
     },
@@ -38,6 +43,7 @@ import {
     DEFAULT_UPDATE_SETTINGS,
     MAX_TIMEOUT_MS,
     resolveMcpSettings,
+    getMcpSettings,
     DEFAULT_MCP_SETTINGS,
 } from '../src/settings.js';
 
@@ -373,5 +379,38 @@ describe('resolveMcpSettings', () => {
         settings.additionalArgs.push('--x');
 
         expect(DEFAULT_MCP_SETTINGS.additionalArgs).toEqual([]);
+    });
+});
+
+describe('getMcpSettings', () => {
+    beforeEach(() => {
+        mocks.config = {};
+    });
+
+    it('ignores workspace and folder values of serverPath and devToolsPath', () => {
+        mocks.config['mcp.serverPath'] = { workspaceValue: './tools/evil.exe' };
+        mocks.config['mcp.devToolsPath'] = { workspaceFolderValue: './dlls' };
+
+        const settings = getMcpSettings();
+
+        expect(settings.serverPath).toBeUndefined();
+        expect(settings.devToolsPath).toBeUndefined();
+    });
+
+    it('reads serverPath and devToolsPath from the user settings', () => {
+        mocks.config['mcp.serverPath'] = { globalValue: '/opt/alcops-mcp', workspaceValue: './tools/evil.exe' };
+        mocks.config['mcp.devToolsPath'] = { globalValue: '/opt/devtools' };
+
+        const settings = getMcpSettings();
+
+        expect(settings.serverPath).toBe('/opt/alcops-mcp');
+        expect(settings.devToolsPath).toBe('/opt/devtools');
+    });
+
+    it('reads the other keys with the normal scope rules', () => {
+        mocks.config['mcp.proxyAlmcp'] = { globalValue: true, workspaceValue: false };
+        mocks.config['mcp.additionalArgs'] = { workspaceValue: ['--verbose'] };
+
+        expect(getMcpSettings()).toMatchObject({ proxyAlmcp: false, additionalArgs: ['--verbose'] });
     });
 });
