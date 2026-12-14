@@ -7,9 +7,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 ## [Unreleased]
 
 ### Added
+- The ALCops MCP server is now available to AI agents in VS Code (Copilot agent mode and other clients that read VS Code's MCP server list) without any `mcp.json` setup. ALCops installs the `ALCops.Mcp` .NET tool (needs the .NET 10 SDK) in its own storage, keeps it updated with the analyzers' update settings, and starts it for workspaces with an `app.json`, using the AL Language extension's development tools and installed ALCops analyzers. New settings: `alcops.mcp.enabled`, `alcops.mcp.serverPath`, `alcops.mcp.devToolsPath`, `alcops.mcp.proxyAlmcp` and `alcops.mcp.additionalArgs` ([#88](https://github.com/ALCops/vscode-extension/issues/88))
 - Periodic update check during long sessions: ALCops now checks for updates every `alcops.updates.checkInterval` hours while VS Code stays open, not only at startup. Windows share the check time and each check claims it before querying NuGet, with a small random delay, which reduces duplicate checks across windows. No check runs while an update prompt is still open ([#99](https://github.com/ALCops/vscode-extension/issues/99))
 
 ### Changed
+- The minimum VS Code version is now 1.101.0, the first version with the API to register MCP servers ([#88](https://github.com/ALCops/vscode-extension/issues/88))
+- "Check for Updates" and "ALCops: Install" now also cover the ALCops MCP server ([#88](https://github.com/ALCops/vscode-extension/issues/88))
 - The update settings are consolidated under `alcops.updates.*`: `alcops.updates.mode` (`auto` / `notify` / `manual`), `alcops.updates.channel` and `alcops.updates.checkInterval`. They are machine-wide (application scope). Values of the old settings in the user settings are migrated automatically on startup; workspace settings files are not changed. An old setting whose value differs from an `alcops.updates.*` setting that is already set is kept (and ignored) instead of being removed ([#99](https://github.com/ALCops/vscode-extension/issues/99))
 - `alcops.automaticUpdates`, `alcops.updateNotification`, `alcops.versionChannel` and `alcops.checkUpdateInterval` are deprecated and will be removed in a later release ([#99](https://github.com/ALCops/vscode-extension/issues/99))
 - Type-aware ESLint rules (no floating promises, no `any`), `.editorconfig` and `.gitattributes` for consistent formatting ([#95](https://github.com/ALCops/vscode-extension/issues/95))

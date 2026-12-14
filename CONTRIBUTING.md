@@ -27,7 +27,8 @@ Contributions are welcome, whether it's a bug fix, new feature, documentation im
 **Prerequisites:**
 
 - [Node.js](https://nodejs.org/) v22 or later
-- [VS Code](https://code.visualstudio.com/) with the [AL Language extension](https://marketplace.visualstudio.com/items?itemName=ms-dynamics-smb.al) installed
+- [VS Code](https://code.visualstudio.com/) 1.101 or later with the [AL Language extension](https://marketplace.visualstudio.com/items?itemName=ms-dynamics-smb.al) installed
+- The [.NET 10 SDK](https://dotnet.microsoft.com/download/dotnet/10.0), to try the MCP server integration
 
 **Install dependencies:**
 
@@ -42,7 +43,8 @@ npm ci
 ```
 ├── src/
 │   ├── extension.ts              # Entry point: activation, command registration
-│   ├── auto-updater.ts           # Update lifecycle: check, notify, install
+│   ├── auto-updater.ts           # Update lifecycle: check, notify, install; runs the update companions
+│   ├── update-prompt.ts          # "Install Now" / "Skip This Version" prompt shared by both updaters
 │   ├── version-manager.ts        # Tracks installed version, check intervals, reinstall logic
 │   ├── downloader.ts             # Downloads and extracts NuGet packages from nuget.org
 │   ├── manifest-manager.ts       # Reads/writes .alcops-manifest.json in the analyzers folder
@@ -56,6 +58,11 @@ npm ci
 │   ├── fix-all-progress.ts       # Pure helpers for fix-all progress (scope, edit counts, messages)
 │   ├── logger.ts                 # "ALCops" log output channel and logging facade
 │   ├── version-info.ts           # Gathers version info for the status bar tooltip, clipboard and log banners
+│   ├── mcp/
+│   │   ├── mcp-server-manager.ts     # VS Code wiring: MCP provider, install, updates, notifications
+│   │   ├── mcp-server-definition.ts  # Pure: DevTools source chain and the server command line
+│   │   ├── mcp-tool-installer.ts     # Pure: tool path, installed version, dotnet tool install
+│   │   └── dotnet-cli.ts             # Pure: execFile wrapper and .NET SDK detection
 │   └── utils.ts                  # Shared helpers (formatError, showTimedMessage)
 ├── dist/                         # esbuild output (gitignored)
 ├── esbuild.mjs                   # Bundle configuration
@@ -73,12 +80,25 @@ graph LR
     EXT --> VM[version-manager.ts]
     EXT --> SBM[status-bar-manager.ts]
     EXT --> CAP[code-action-progress.ts]
+    EXT --> MSM[mcp/mcp-server-manager.ts]
 
     AU --> DL[downloader.ts]
     AU --> VM
     AU --> MM[manifest-manager.ts]
     AU --> AEH[al-extension-handler.ts]
     AU --> FS[file-staging.ts]
+    AU --> UP[update-prompt.ts]
+    AU -. UpdateCompanion .-> MSM
+
+    MSM --> MSD[mcp/mcp-server-definition.ts]
+    MSM --> MTI[mcp/mcp-tool-installer.ts]
+    MTI --> DC[mcp/dotnet-cli.ts]
+    MSM --> DC
+    MSM --> DL
+    MSM --> VM
+    MSM --> UP
+    MSM --> AEH
+    SBM --> MSM
 
     SBM --> CAM[code-analyzers-manager.ts]
     CAM --> MM
@@ -112,6 +132,8 @@ flowchart TD
     C --> E[Create AutoUpdater]
     C --> F[Create StatusBarManager]
     C --> CP[Create CodeActionProgressTracker]
+    C --> MS[Create McpServerManager: register MCP provider]
+    MS --> MSC[performStartupChecks: .NET SDK, first install]
     E --> G[performStartupChecks]
     G --> CL[Clean up old .alcops-old folders]
     CL --> H{Legacy pending update?}
@@ -163,6 +185,7 @@ sequenceDiagram
 - **Rename-aside staging with rollback:** `file-staging.ts` renames each existing DLL into `.alcops-old/<timestamp>/` before copying the new one in. On any failure, including the manifest write that runs as its last step, it deletes the new files and renames the old ones back, so the analyzers folder is never left half-updated.
 - **Locked file handling:** On Windows, the AL Language server keeps analyzer DLLs memory-mapped while active: they cannot be overwritten or deleted, but they can be renamed. So installs work while AL is running, and a non-modal "Reload Window" prompt activates the new version (other windows with an AL project need a reload too). `.alcops-old` folders older than 15 minutes are removed at startup (and after later installs) once nothing has them loaded. A `pendingUpdate` left in the manifest by older versions is installed once at startup and then removed.
 - **Target framework detection:** Rather than hardcoding which .NET TFM to use, `dotnet-parser.ts` scans `Microsoft.Dynamics.Nav.CodeAnalysis.dll` for the `TargetFrameworkAttribute` metadata string with `Buffer.indexOf()` (no PE parsing, no .NET runtime) to determine the correct `lib/` subfolder from the NuGet package.
+- **MCP server as an update companion:** `McpServerManager` (`mcp/`) is the only MCP module that uses the VS Code API; the DevTools chain, the command line, the tool install and the SDK detection are pure and unit-tested. It registers the MCP server definition provider synchronously in `activate()`, installs the `ALCops.Mcp` .NET tool on first use, and plugs into `AutoUpdater` through the `UpdateCompanion` interface, so its update checks share the analyzers' check slot, prompts and busy state. Its checks therefore only run when the AL Language extension is installed.
 - **Zero-dependency zip extraction:** Uses `fflate` (pure JS, zero transitive dependencies) instead of `unzipper` to avoid bundling issues with optional AWS SDK requires.
 
 ## Build and Run
