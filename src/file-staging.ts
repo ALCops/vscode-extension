@@ -1,6 +1,6 @@
 import * as fs from 'fs';
 import * as path from 'path';
-import { MANIFEST_FILE_NAME } from './manifest-manager.js';
+import { MANIFEST_FILE_NAME, isPlainFileName } from './manifest-manager.js';
 import { formatError } from './utils.js';
 import { log } from './logger.js';
 
@@ -61,12 +61,8 @@ export interface StagingOptions {
 }
 
 /** Only plain file names directly in the target folder; never the manifest. */
-function isPlainFileName(name: string): boolean {
-    return name.length > 0
-        && name !== '.'
-        && name !== '..'
-        && path.basename(name) === name
-        && name !== MANIFEST_FILE_NAME;
+function isDeployableFileName(name: string): boolean {
+    return isPlainFileName(name) && name !== MANIFEST_FILE_NAME;
 }
 
 /** True for an existing regular file (not a directory or a link). */
@@ -110,10 +106,10 @@ export function stageAndReplaceFiles(
         return { success: false, replacedCount: 0, failedFiles: [], reason: `Staging failed: ${formatError(error)}` };
     }
 
-    const skipped = sourceFiles.filter(file => !isPlainFileName(file));
+    const skipped = sourceFiles.filter(file => !isDeployableFileName(file));
     if (skipped.length > 0) {
         log.warn(`Not deploying unexpected package file(s): ${skipped.join(', ')}`);
-        sourceFiles = sourceFiles.filter(isPlainFileName);
+        sourceFiles = sourceFiles.filter(isDeployableFileName);
     }
 
     if (sourceFiles.length === 0) {
@@ -126,7 +122,7 @@ export function stageAndReplaceFiles(
     }
 
     const staleFiles = [...new Set(opts.staleFiles ?? [])]
-        .filter(isPlainFileName)
+        .filter(isDeployableFileName)
         .filter(file => !sourceFiles.includes(file));
 
     // Journal of every change, so a failure can restore the exact previous state

@@ -44,7 +44,9 @@ npm ci
 │   ├── extension.ts              # Entry point: activation, command registration
 │   ├── auto-updater.ts           # Update lifecycle: check, notify, install
 │   ├── version-manager.ts        # Tracks installed version, check intervals, reinstall logic
-│   ├── downloader.ts             # Downloads and extracts NuGet packages from nuget.org
+│   ├── downloader.ts             # Install pipeline: download, hash check, safe extraction, staging
+│   ├── nuget.ts                  # NuGet client: registration, catalog hash, package URL, version validation, User-Agent
+│   ├── http.ts                   # Hardened https transport (host allowlist, redirects, idle timeout, size caps)
 │   ├── manifest-manager.ts       # Reads/writes .alcops-manifest.json in the analyzers folder
 │   ├── code-analyzers-manager.ts # Discovers analyzers from manifest, manages quick-pick list
 │   ├── status-bar-manager.ts     # Status bar item showing active analyzer count
@@ -75,6 +77,7 @@ graph LR
     EXT --> CAP[code-action-progress.ts]
 
     AU --> DL[downloader.ts]
+    AU --> NG[nuget.ts]
     AU --> VM
     AU --> MM[manifest-manager.ts]
     AU --> AEH[al-extension-handler.ts]
@@ -83,11 +86,16 @@ graph LR
     SBM --> CAM[code-analyzers-manager.ts]
     CAM --> MM
 
+    DL --> NG
+    DL --> HT[http.ts]
     DL --> MM
     DL --> FS
     DL --> AEH
     DL --> DP[dotnet-parser.ts]
-    DL --> U[utils.ts]
+
+    NG --> HT
+    HT --> U[utils.ts]
+    MM --> NG
 
     VM --> MM
     VM --> AEH
@@ -125,12 +133,13 @@ flowchart TD
 
 ### Download and Installation
 
-The `downloader.ts` module handles downloading `.nupkg` packages from NuGet, extracting them, and deploying analyzer DLLs into the AL extension's analyzers folder: the flat `bin/` folder on AL 18 and later, `bin/Analyzers` on older versions (see `analyzers-layout.ts`).
+The `downloader.ts` module handles downloading `.nupkg` packages from NuGet, verifying and extracting them, and deploying analyzer DLLs into the AL extension's analyzers folder: the flat `bin/` folder on AL 18 and later, `bin/Analyzers` on older versions (see `analyzers-layout.ts`). The NuGet specifics (registration, catalog hash, URLs, User-Agent) live in `nuget.ts`; every request goes through the hardened transport in `http.ts` (https only, `api.nuget.org` only, at most 5 redirects, 30 s idle timeout, size caps).
 
 ```mermaid
 sequenceDiagram
     participant AU as AutoUpdater
     participant DL as downloader
+    participant NG as nuget / http
     participant NU as NuGet API
     participant FS as File System
     participant MF as ManifestManager
@@ -139,19 +148,23 @@ sequenceDiagram
     Note over AU: withProgress notification "ALCops v{version}" (cancellable)
     AU->>DL: downloadALCopsAnalyzers(version, { signal, onProgress })
     Note over DL: Acquires InstallationMutex
+    DL->>DL: assertValidPackageVersion, getTargetFramework (Buffer.indexOf scan)
     DL-->>AU: onProgress: downloading (bytes / content-length)
-    DL->>NU: GET /v3-flatcontainer/alcops.analyzers/{version}/alcops.analyzers.{version}.nupkg
+    DL->>NG: fetchPackageHash(version)
+    NG->>NU: GET registration index, then the catalog leaf of the version
+    NU-->>NG: packageHash (SHA512)
+    DL->>NG: downloadToFile
+    NG->>NU: GET /v3-flatcontainer/alcops.analyzers/{version}/alcops.analyzers.{version}.nupkg
     NU-->>DL: .nupkg (zip)
     DL->>FS: Write to temp dir
     alt Signal aborted during the download
         DL->>FS: Remove partial file and temp dir
         DL-->>AU: cancelled (log line only)
     else Downloaded
+        DL->>NG: verifyPackageHash (throws on a mismatch, nothing installed)
         DL-->>AU: onProgress: extracting
-        DL->>DL: extractZip (fflate)
+        DL->>DL: extractLibFolder: check all entry names and limits, findMatchingLibFolder (net8.0, netstandard2.1, ...), write only lib/{tfm}/* (fflate)
         DL-->>AU: onProgress: installing
-        DL->>DL: getTargetFramework (Buffer.indexOf scan)
-        DL->>DL: findMatchingLibFolder (net8.0, netstandard2.1, ...)
         DL->>ST: stageAndReplaceFiles (rename old files into .alcops-old, copy new ones)
         ST->>MF: commit: writeManifest
         alt Copy or manifest write failed
@@ -172,6 +185,7 @@ sequenceDiagram
 - **Rename-aside staging with rollback:** `file-staging.ts` renames each existing DLL into `.alcops-old/<timestamp>/` before copying the new one in. On any failure, including the manifest write that runs as its last step, it deletes the new files and renames the old ones back, so the analyzers folder is never left half-updated.
 - **Locked file handling:** On Windows, the AL Language server keeps analyzer DLLs memory-mapped while active: they cannot be overwritten or deleted, but they can be renamed. So installs work while AL is running, and a non-modal "Reload Window" prompt activates the new version (other windows with an AL project need a reload too). `.alcops-old` folders older than 15 minutes are removed at startup (and after later installs) once nothing has them loaded. A `pendingUpdate` left in the manifest by older versions is installed once at startup and then removed.
 - **Target framework detection:** Rather than hardcoding which .NET TFM to use, `dotnet-parser.ts` scans `Microsoft.Dynamics.Nav.CodeAnalysis.dll` for the `TargetFrameworkAttribute` metadata string with `Buffer.indexOf()` (no PE parsing, no .NET runtime) to determine the correct `lib/` subfolder from the NuGet package.
+- **Verified downloads:** the package is checked against the SHA-512 `packageHash` from the NuGet catalog leaf before anything is extracted. Extraction rejects the whole package on any unsafe entry name (absolute, drive letter, `.`/`..`, outside the extraction folder) or when it exceeds the entry count or size limits, and only writes the files of the chosen `lib/<tfm>/` folder. The manifest is validated when read (`parseManifest`); an invalid one leads to a reinstall.
 - **Zero-dependency zip extraction:** Uses `fflate` (pure JS, zero transitive dependencies) instead of `unzipper` to avoid bundling issues with optional AWS SDK requires.
 
 ## Build and Run

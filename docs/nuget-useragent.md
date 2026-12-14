@@ -95,7 +95,7 @@ The PR is a 2-file change:
 
 ## Implementation Checklist for Azure DevOps Extension
 
-- [ ] Find the HTTP download function (equivalent to `getUserAgent()` + `httpsGetWithRedirects()` in the VS Code extension's `src/downloader.ts`)
+- [ ] Find the HTTP download function (equivalent to `getUserAgent()` / `nugetHeaders()` in the VS Code extension's `src/nuget.ts` and the transport in `src/http.ts`)
 - [ ] Change the User-Agent header to: `vsts-task-installer/{version} (Node.js {process.version}; {os.type()} {os.release()})`
 - [ ] Add/update unit tests to verify the User-Agent header format
 - [ ] Update CHANGELOG
@@ -103,7 +103,7 @@ The PR is a 2-file change:
 
 ## Current VS Code Extension Implementation (reference)
 
-In `src/downloader.ts`:
+In `src/nuget.ts`:
 
 ```typescript
 function getUserAgent(): string {
@@ -111,14 +111,19 @@ function getUserAgent(): string {
     const version = extension?.packageJSON?.version ?? '0.0.0';
     return `NuGet VS VSIX/${version} (Node.js ${process.version}; ${os.type()} ${os.release()})`;
 }
+
+export function nugetHeaders(): Record<string, string> {
+    return { 'User-Agent': getUserAgent() };
+}
 ```
 
-Used in `httpsGetWithRedirects()`:
+Every NuGet request passes these headers to the transport in `src/http.ts` (`fetchJson` / `downloadToFile`), which sends them on every hop of a redirect:
 
 ```typescript
-https.get(url, { headers: { 'User-Agent': getUserAgent() } }, (response) => { ... });
+https.get(target.href, { headers: opts.headers, signal: opts.signal }, (response) => { ... });
 ```
 
-Applied to both:
+Applied to all of them:
 - NuGet Registration API queries (`api.nuget.org/v3/registration5-gz-semver2/...`)
+- Catalog leaf queries for the package hash (`api.nuget.org/v3/catalog0/...`)
 - Package downloads (`api.nuget.org/v3-flatcontainer/...`)

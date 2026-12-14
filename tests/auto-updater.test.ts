@@ -86,8 +86,11 @@ vi.mock('vscode', () => {
 });
 
 vi.mock('../src/downloader.js', () => ({
-    queryLatestVersion: mocks.queryLatestVersion,
     downloadALCopsAnalyzers: mocks.downloadALCopsAnalyzers,
+}));
+
+vi.mock('../src/nuget.js', () => ({
+    queryLatestVersion: mocks.queryLatestVersion,
 }));
 
 vi.mock('../src/manifest-manager.js', () => ({
