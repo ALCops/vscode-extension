@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
     clearLegacyPendingUpdate: vi.fn(),
     verifyAnalyzerInstallation: vi.fn(),
     cleanupAsideFolders: vi.fn(),
+    cleanupStaleLockFiles: vi.fn(),
     executeCommand: vi.fn(),
     getALExtension: vi.fn(),
     getAnalyzersPath: vi.fn(),
@@ -23,7 +24,18 @@ const mocks = vi.hoisted(() => ({
     withProgress: vi.fn(),
     /** The cancellation token handed to the progress task; replaced in beforeEach. */
     cancellation: undefined as unknown as FakeCancellation,
+    /** The fake manifest watchers created by `startManifestWatcher`, with their options. */
+    manifestWatchers: [] as Array<{ options: FakeManifestWatcherOptions; markOwnInstall: ReturnType<typeof vi.fn>; dispose: ReturnType<typeof vi.fn> }>,
+    /** Call order of `markOwnInstall` and the install event. */
+    callOrder: [] as string[],
 }));
+
+interface FakeManifestWatcherOptions {
+    analyzersDir: string;
+    readSnapshot: () => { alcopsVersion: string; downloadedAt: string } | null;
+    isInstalling: () => boolean;
+    onExternalInstall: (snapshot: { alcopsVersion: string; downloadedAt: string }) => void;
+}
 
 interface FakeCancellation {
     token: { isCancellationRequested: boolean; onCancellationRequested(listener: () => void): { dispose(): void } };
@@ -98,6 +110,11 @@ vi.mock('../src/manifest-manager.js', () => ({
     getLegacyPendingUpdate: mocks.getLegacyPendingUpdate,
     clearLegacyPendingUpdate: mocks.clearLegacyPendingUpdate,
     verifyAnalyzerInstallation: mocks.verifyAnalyzerInstallation,
+    LEGACY_UNKNOWN_VERSION: 'unknown',
+}));
+
+vi.mock('../src/install-lock.js', () => ({
+    cleanupStaleLockFiles: mocks.cleanupStaleLockFiles,
 }));
 
 vi.mock('../src/file-staging.js', () => ({
@@ -113,6 +130,18 @@ vi.mock('../src/utils.js', async (importOriginal) => ({
     ...(await importOriginal<typeof import('../src/utils.js')>()),
     showStatusMessage: mocks.showStatusMessage,
 }));
+
+vi.mock('../src/manifest-watcher.js', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('../src/manifest-watcher.js')>();
+    class ManifestWatcher {
+        markOwnInstall = vi.fn(() => { mocks.callOrder.push('markOwnInstall'); });
+        dispose = vi.fn();
+        constructor(public options: FakeManifestWatcherOptions) {
+            mocks.manifestWatchers.push(this);
+        }
+    }
+    return { ...actual, ManifestWatcher };
+});
 
 vi.mock('../src/logger.js', () => ({
     log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
@@ -285,6 +314,59 @@ describe('AutoUpdater', () => {
             expect(installedEvents).toEqual([]);
             expect(installedStatusMessages()).toEqual([]);
             expect(mocks.showErrorMessage).toHaveBeenCalledWith('Failed to install ALCops v2.0.0: boom');
+        });
+    });
+
+    describe('locked by another window', () => {
+        beforeEach(() => {
+            mocks.downloadALCopsAnalyzers.mockImplementation((version: string) =>
+                Promise.resolve({ kind: 'locked', version, holderPid: 4321 }));
+        });
+
+        it('interactive: no event, no error, no reload prompt, only a status message', async () => {
+            await versionManager.setSkippedVersion('2.0.0');
+
+            const outcome = await updater.install('2.0.0', { reason: 'install command', interactive: true });
+
+            expect(outcome).toEqual({ kind: 'locked', version: '2.0.0', holderPid: 4321 });
+            expect(installedEvents).toEqual([]);
+            expect(mocks.showErrorMessage).not.toHaveBeenCalled();
+            expect(mocks.showInformationMessage).not.toHaveBeenCalled();
+            expect(mocks.showStatusMessage.mock.calls).toEqual([['ALCops: an installation is already running in another window.']]);
+            expect(versionManager.getSkippedVersion()).toBe('2.0.0');
+            expect(updater.isBusy()).toBe(false);
+        });
+
+        it('non-interactive: logged only', async () => {
+            const outcome = await updater.install('2.0.0', { reason: 'startup', interactive: false });
+
+            expect(outcome?.kind).toBe('locked');
+            expect(mocks.showStatusMessage).not.toHaveBeenCalled();
+            expect(mocks.showErrorMessage).not.toHaveBeenCalled();
+            expect(mocks.showInformationMessage).not.toHaveBeenCalled();
+            expect(updater.isBusy()).toBe(false);
+        });
+
+        it('a locked legacy pending install stops the startup chain and keeps the pending fields', async () => {
+            mocks.getLegacyPendingUpdate.mockReturnValue('1.5.0');
+            setInstalled('1.0.0', '17.0.0'); // reinstall would also be needed
+
+            await updater.performStartupChecks();
+
+            expect(downloadedVersions()).toEqual(['1.5.0']);
+            expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
+            // Clearing would rewrite the manifest outside the lock while the other window installs
+            expect(mocks.clearLegacyPendingUpdate).not.toHaveBeenCalled();
+        });
+
+        it('a locked reinstall stops the startup chain', async () => {
+            setInstalled('1.0.0', '17.0.0');
+
+            await updater.performStartupChecks();
+
+            expect(downloadedVersions()).toEqual(['1.0.0']);
+            expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
+            expect(installedEvents).toEqual([]);
         });
     });
 
@@ -548,6 +630,17 @@ describe('AutoUpdater', () => {
             expect(mocks.getLegacyPendingUpdate).toHaveBeenCalled();
         });
 
+        it('removes leftover stale lock files with the cleanup', async () => {
+            mocks.getLegacyPendingUpdate.mockImplementation(() => {
+                expect(mocks.cleanupStaleLockFiles).toHaveBeenCalledWith('/al/bin');
+                return null;
+            });
+
+            await updater.performStartupChecks();
+
+            expect(mocks.cleanupStaleLockFiles).toHaveBeenCalledTimes(1);
+        });
+
         it('only runs the legacy pending install when it succeeds, then clears it', async () => {
             mocks.getLegacyPendingUpdate.mockReturnValue('1.5.0');
             setInstalled('1.0.0', '17.0.0'); // reinstall would also be needed
@@ -647,7 +740,8 @@ describe('AutoUpdater', () => {
             expect(mocks.downloadALCopsAnalyzers).toHaveBeenCalledTimes(1);
             expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
             expect(mocks.showStatusMessage).not.toHaveBeenCalled();
-            expect(mocks.clearLegacyPendingUpdate).toHaveBeenCalledWith('/al/bin');
+            // The install did not run: the pending fields stay for the next startup
+            expect(mocks.clearLegacyPendingUpdate).not.toHaveBeenCalled();
 
             finish({ kind: 'installed', version: '2.0.0', reloadRequired: false });
             await running;
@@ -843,6 +937,122 @@ describe('AutoUpdater', () => {
 
             expect(mocks.queryLatestVersion).not.toHaveBeenCalled();
             expect(mocks.configListeners).toHaveLength(0);
+        });
+    });
+
+    describe('manifest watcher', () => {
+        const external = { alcopsVersion: '2.0.0', downloadedAt: '2026-02-01T00:00:00.000Z' };
+
+        beforeEach(() => {
+            mocks.manifestWatchers = [];
+            mocks.callOrder = [];
+        });
+
+        function startWatcher(): FakeManifestWatcherOptions {
+            updater.startManifestWatcher();
+            expect(mocks.manifestWatchers).toHaveLength(1);
+            return mocks.manifestWatchers[0].options;
+        }
+
+        it('watches the analyzers folder and reads the manifest snapshot', () => {
+            mocks.readManifest.mockReturnValue({ ...external, alExtensionVersion: AL_VERSION, targetFramework: 'net8.0', files: [] });
+
+            const options = startWatcher();
+
+            expect(options.analyzersDir).toBe('/al/bin');
+            expect(options.readSnapshot()).toEqual(external);
+            expect(mocks.readManifest).toHaveBeenCalledWith('/al/bin');
+            expect(options.isInstalling()).toBe(false);
+        });
+
+        it('is started only once, and not without the analyzers folder', () => {
+            updater.startManifestWatcher();
+            updater.startManifestWatcher();
+            expect(mocks.manifestWatchers).toHaveLength(1);
+
+            mocks.getAnalyzersPath.mockReturnValue(null);
+            const other = new AutoUpdater(versionManager);
+            other.startManifestWatcher();
+            expect(mocks.manifestWatchers).toHaveLength(1);
+        });
+
+        it('isInstalling is true while this window installs', async () => {
+            const options = startWatcher();
+            let finish: (outcome: unknown) => void = () => { /* replaced below */ };
+            mocks.downloadALCopsAnalyzers.mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
+
+            const running = updater.install('2.0.0', { reason: 'test', interactive: false });
+            expect(options.isInstalling()).toBe(true);
+            finish({ kind: 'installed', version: '2.0.0', reloadRequired: false });
+            await running;
+
+            expect(options.isInstalling()).toBe(false);
+        });
+
+        it('an external install fires the event and prompts for a reload when AL is active', async () => {
+            mocks.getALExtension.mockReturnValue({ extensionPath: '/al', packageJSON: { version: AL_VERSION }, isActive: true });
+            mocks.showInformationMessage.mockResolvedValueOnce('Reload Window');
+            const options = startWatcher();
+
+            options.onExternalInstall(external);
+
+            expect(installedEvents).toEqual(['2.0.0']);
+            expect(mocks.showInformationMessage).toHaveBeenCalledWith(
+                'ALCops v2.0.0 was installed in another window. Reload this window to activate it.', 'Reload Window');
+            await vi.waitFor(() => expect(mocks.executeCommand).toHaveBeenCalledWith('workbench.action.reloadWindow'));
+            expect(mocks.showStatusMessage).not.toHaveBeenCalled();
+        });
+
+        it('an external install shows a status message when AL is not active', () => {
+            const options = startWatcher();
+
+            options.onExternalInstall(external);
+
+            expect(installedEvents).toEqual(['2.0.0']);
+            expect(mocks.showInformationMessage).not.toHaveBeenCalled();
+            expect(mocks.showStatusMessage).toHaveBeenCalledWith('ALCops v2.0.0 installed in another window.');
+        });
+
+        it('an external install clears a matching skipped version only', async () => {
+            const options = startWatcher();
+            await versionManager.setSkippedVersion('3.0.0');
+            options.onExternalInstall(external);
+            await vi.waitFor(() => expect(installedEvents).toEqual(['2.0.0']));
+            expect(versionManager.getSkippedVersion()).toBe('3.0.0');
+
+            await versionManager.setSkippedVersion('2.0.0');
+            options.onExternalInstall(external);
+            await vi.waitFor(() => expect(versionManager.getSkippedVersion()).toBeUndefined());
+        });
+
+        it('the own install marks the manifest before firing the event', async () => {
+            startWatcher();
+            updater.onDidInstallAnalyzers(() => mocks.callOrder.push('event'));
+
+            await updater.install('2.0.0', { reason: 'test', interactive: false });
+
+            expect(mocks.callOrder).toEqual(['markOwnInstall', 'event']);
+        });
+
+        it('a locked, cancelled or failed install does not mark the manifest', async () => {
+            startWatcher();
+            mocks.downloadALCopsAnalyzers.mockResolvedValueOnce({ kind: 'locked', version: '2.0.0' });
+            mocks.downloadALCopsAnalyzers.mockResolvedValueOnce({ kind: 'cancelled', version: '2.0.0' });
+            mocks.downloadALCopsAnalyzers.mockRejectedValueOnce(new Error('boom'));
+
+            for (let i = 0; i < 3; i++) {
+                await updater.install('2.0.0', { reason: 'test', interactive: false });
+            }
+
+            expect(mocks.manifestWatchers[0].markOwnInstall).not.toHaveBeenCalled();
+        });
+
+        it('dispose disposes the watcher', () => {
+            startWatcher();
+
+            updater.dispose();
+
+            expect(mocks.manifestWatchers[0].dispose).toHaveBeenCalled();
         });
     });
 

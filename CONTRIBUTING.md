@@ -82,6 +82,7 @@ graph LR
     AU --> MM[manifest-manager.ts]
     AU --> AEH[al-extension-handler.ts]
     AU --> FS[file-staging.ts]
+    AU --> MW[manifest-watcher.ts]
 
     SBM --> CAM[code-analyzers-manager.ts]
     CAM --> MM
@@ -92,6 +93,7 @@ graph LR
     DL --> FS
     DL --> AEH
     DL --> DP[dotnet-parser.ts]
+    DL --> IL[install-lock.ts]
 
     NG --> HT
     HT --> U[utils.ts]
@@ -120,6 +122,7 @@ flowchart TD
     C --> E[Create AutoUpdater]
     C --> F[Create StatusBarManager]
     C --> CP[Create CodeActionProgressTracker]
+    E --> W[startManifestWatcher: installs from other windows]
     E --> G[performStartupChecks]
     G --> CL[Clean up old .alcops-old folders]
     CL --> H{Legacy pending update?}
@@ -147,8 +150,12 @@ sequenceDiagram
 
     Note over AU: withProgress notification "ALCops v{version}" (cancellable)
     AU->>DL: downloadALCopsAnalyzers(version, { signal, onProgress })
-    Note over DL: Acquires InstallationMutex
-    DL->>DL: assertValidPackageVersion, getTargetFramework (Buffer.indexOf scan)
+    DL->>DL: assertValidPackageVersion, AL extension and analyzers folder
+    DL->>FS: Take the install lock (.alcops-install.lock, exclusive create)
+    alt Another window holds the lock
+        DL-->>AU: locked (nothing downloaded; log line, status message when interactive)
+    end
+    DL->>DL: getTargetFramework (Buffer.indexOf scan)
     DL-->>AU: onProgress: downloading (bytes / content-length)
     DL->>NG: fetchPackageHash(version)
     NG->>NU: GET registration index, then the catalog leaf of the version
@@ -176,12 +183,13 @@ sequenceDiagram
             AU->>AU: Reload Window prompt (or status bar message)
         end
     end
+    DL->>FS: Release the install lock (also on errors)
 ```
 
 
 ### Key Design Decisions
 
-- **InstallationMutex:** All downloads go through a single mutex in `downloader.ts`. This prevents race conditions when multiple triggers (startup check, manual command, background timer) try to install simultaneously.
+- **One install at a time, across windows:** within a window, `AutoUpdater.install()` refuses a second install while one runs (startup check, command, periodic check). Across VS Code windows, which all install into the same AL extension folder, `install-lock.ts` creates `.alcops-install.lock` in the analyzers folder exclusively (`wx`) with `{ pid, startedAt }` before any network request. A window that does not get it returns a `locked` outcome: it logs it, shows a status message only for an interactive install, and installs nothing. A lock whose process is gone or that is older than 10 minutes is stale and is taken over with an atomic rename, so only one window wins. `manifest-watcher.ts` watches `.alcops-manifest.json`, so the other windows refresh their status bar and offer a reload after an install.
 - **Rename-aside staging with rollback:** `file-staging.ts` renames each existing DLL into `.alcops-old/<timestamp>/` before copying the new one in. On any failure, including the manifest write that runs as its last step, it deletes the new files and renames the old ones back, so the analyzers folder is never left half-updated.
 - **Locked file handling:** On Windows, the AL Language server keeps analyzer DLLs memory-mapped while active: they cannot be overwritten or deleted, but they can be renamed. So installs work while AL is running, and a non-modal "Reload Window" prompt activates the new version (other windows with an AL project need a reload too). `.alcops-old` folders older than 15 minutes are removed at startup (and after later installs) once nothing has them loaded. A `pendingUpdate` left in the manifest by older versions is installed once at startup and then removed.
 - **Target framework detection:** Rather than hardcoding which .NET TFM to use, `dotnet-parser.ts` scans `Microsoft.Dynamics.Nav.CodeAnalysis.dll` for the `TargetFrameworkAttribute` metadata string with `Buffer.indexOf()` (no PE parsing, no .NET runtime) to determine the correct `lib/` subfolder from the NuGet package.

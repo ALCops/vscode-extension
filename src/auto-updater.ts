@@ -2,22 +2,24 @@ import * as vscode from 'vscode';
 import { VersionManager } from './version-manager.js';
 import { downloadALCopsAnalyzers, type InstallOutcome, type InstallProgress } from './downloader.js';
 import { queryLatestVersion } from './nuget.js';
-import { getLegacyPendingUpdate, clearLegacyPendingUpdate } from './manifest-manager.js';
+import { getLegacyPendingUpdate, clearLegacyPendingUpdate, readManifest } from './manifest-manager.js';
 import { cleanupAsideFolders } from './file-staging.js';
+import { cleanupStaleLockFiles } from './install-lock.js';
 import { getAnalyzersPath, getALExtension } from './al-extension-handler.js';
 import { formatError, showStatusMessage } from './utils.js';
 import { log } from './logger.js';
 import { getUpdateSettings, LEGACY_SETTING_IDS, UPDATE_SETTINGS_SECTION } from './settings.js';
 import { UpdateScheduler } from './update-scheduler.js';
+import { ManifestWatcher, snapshotOf, type ManifestSnapshot } from './manifest-watcher.js';
 
 const INSTALL_NOW = 'Install Now';
 const SKIP_VERSION = 'Skip This Version';
 const RELOAD_WINDOW = 'Reload Window';
 
 /**
- * Result of {@link AutoUpdater.install}: the downloader's outcome (`installed`, or `cancelled`
- * when the user cancelled the download), or `busy` when the install was refused because
- * another one is still running.
+ * Result of {@link AutoUpdater.install}: the downloader's outcome (`installed`, `cancelled`
+ * when the user cancelled the download, or `locked` when another window holds the install
+ * lock), or `busy` when the install was refused because another one is still running in this window.
  */
 export type InstallResult = InstallOutcome | { kind: 'busy'; version: string };
 
@@ -39,6 +41,7 @@ export class AutoUpdater {
     private openPrompts = 0;
 
     private scheduler: UpdateScheduler | undefined;
+    private manifestWatcher: ManifestWatcher | undefined;
     private disposed = false;
 
     constructor(private versionManager: VersionManager) { }
@@ -75,6 +78,43 @@ export class AutoUpdater {
     }
 
     /**
+     * Watch the manifest for installs written by another VS Code window: refresh through the
+     * install event and offer a reload. Skipped when the analyzers folder cannot be found.
+     */
+    startManifestWatcher(): void {
+        if (this.manifestWatcher || this.disposed) {
+            return;
+        }
+        const analyzersDir = getAnalyzersPath();
+        if (!analyzersDir) {
+            log.debug('AL analyzers folder not found. Not watching for installs from other windows.');
+            return;
+        }
+        this.manifestWatcher = new ManifestWatcher({
+            analyzersDir,
+            readSnapshot: () => snapshotOf(readManifest(analyzersDir)),
+            isInstalling: () => this.inFlightInstall !== undefined,
+            onExternalInstall: (snapshot) => this.handleExternalInstall(snapshot),
+        });
+    }
+
+    /**
+     * Another window installed ALCops: fire the install event (the status bar refreshes) and,
+     * when the AL extension runs in this window, offer a reload; otherwise a status message.
+     */
+    private handleExternalInstall(snapshot: ManifestSnapshot): void {
+        const version = snapshot.alcopsVersion;
+        log.info(`ALCops v${version} was installed by another window.`);
+        this._onDidInstallAnalyzers.fire(version);
+        void this.clearSkipIfInstalled(version);
+        if (getALExtension()?.isActive) {
+            void this.promptReload(version, `ALCops v${version} was installed in another window. Reload this window to activate it.`);
+        } else {
+            showStatusMessage(`ALCops v${version} installed in another window.`);
+        }
+    }
+
+    /**
      * One tick of the periodic check: only the update check. The legacy pending install and
      * reinstalls stay startup-only.
      */
@@ -90,7 +130,8 @@ export class AutoUpdater {
      * The single install path. Owns logging, the progress notification, user-facing messages
      * and the install event. Never throws: failures are logged and reported, and the method
      * returns null. Returns `busy` without downloading when another install is already running,
-     * and `cancelled` (logged only) when the user cancelled the download.
+     * `locked` without downloading when another window holds the install lock (logged, and a
+     * status message when interactive), and `cancelled` (logged only) when the user cancelled the download.
      */
     async install(version: string, opts: InstallOptions): Promise<InstallResult | null> {
         if (this.inFlightInstall) {
@@ -121,7 +162,17 @@ export class AutoUpdater {
                 log.info(`Installation of ALCops v${version} was cancelled (${opts.reason}).`);
                 return outcome;
             }
+            if (outcome.kind === 'locked') {
+                const holder = outcome.holderPid !== undefined ? ` (pid ${outcome.holderPid})` : '';
+                log.info(`Skipping ALCops v${version} install (${opts.reason}): an installation is already running in another window${holder}.`);
+                if (opts.interactive) {
+                    showStatusMessage('ALCops: an installation is already running in another window.');
+                }
+                return outcome;
+            }
 
+            // The manifest watcher must not report this window's own install as one from another window
+            this.manifestWatcher?.markOwnInstall();
             this._onDidInstallAnalyzers.fire(version);
             if (outcome.reloadRequired) {
                 // Not awaited: the install is done, so isBusy() clears while the prompt stays open
@@ -179,11 +230,12 @@ export class AutoUpdater {
      * Non-modal prompt to reload the window, so the AL Language server loads the new analyzers.
      * Never rejects.
      */
-    private async promptReload(version: string): Promise<void> {
+    private async promptReload(
+        version: string,
+        message = `ALCops v${version} installed. Reload the window to activate it. Other open windows with an AL project need a reload too.`
+    ): Promise<void> {
         try {
-            const choice = await vscode.window.showInformationMessage(
-                `ALCops v${version} installed. Reload the window to activate it. Other open windows with an AL project need a reload too.`,
-                RELOAD_WINDOW);
+            const choice = await vscode.window.showInformationMessage(message, RELOAD_WINDOW);
             if (choice === RELOAD_WINDOW) {
                 await vscode.commands.executeCommand('workbench.action.reloadWindow');
             }
@@ -242,7 +294,8 @@ export class AutoUpdater {
     /**
      * Perform all startup checks: clean up replaced files, a legacy pending install,
      * reinstallation, and auto-updates.
-     * Any install result (installed, busy or cancelled) ends the chain; only a failed install falls through.
+     * Any install result (installed, busy, cancelled or locked) ends the chain; only a failed install falls through.
+     * After a `locked` result the manifest watcher picks up the other window's install.
      */
     async performStartupChecks(): Promise<void> {
         try {
@@ -253,6 +306,7 @@ export class AutoUpdater {
             const analyzerPath = getAnalyzersPath();
             if (analyzerPath) {
                 cleanupAsideFolders(analyzerPath);
+                cleanupStaleLockFiles(analyzerPath);
             }
 
             if (await this.handleLegacyPendingUpdate()) {
@@ -309,8 +363,10 @@ export class AutoUpdater {
     /**
      * Install the version that an older extension version deferred to the next startup
      * (`pendingUpdate`/`pendingVersion` in the manifest). One attempt only: the fields are
-     * removed afterwards whatever the result.
-     * @returns true if the install was handled (installed, busy or cancelled), so the startup
+     * removed after the install ran (installed, cancelled or failed). When it did not run
+     * (`busy`, or `locked` by another window) they stay: removing them rewrites the manifest
+     * outside the install lock and could overwrite the one another window is writing.
+     * @returns true if the install was handled (installed, busy, cancelled or locked), so the startup
      *          chain stops; false if there was nothing to do or the install failed
      */
     private async handleLegacyPendingUpdate(): Promise<boolean> {
@@ -326,17 +382,17 @@ export class AutoUpdater {
             return false;
         }
 
-        try {
-            const result = await this.install(pendingVersion, { reason: 'legacy pending installation', interactive: false });
-            return result !== null;
-        } finally {
+        // install() never rejects
+        const result = await this.install(pendingVersion, { reason: 'legacy pending installation', interactive: false });
+        if (result?.kind !== 'busy' && result?.kind !== 'locked') {
             clearLegacyPendingUpdate(analyzerPath);
         }
+        return result !== null;
     }
 
     /**
      * Handle reinstallation if needed (e.g., AL extension was updated, files are missing)
-     * @returns true if the reinstall was handled (installed, busy or cancelled), so the
+     * @returns true if the reinstall was handled (installed, busy, cancelled or locked), so the
      *          startup chain stops; false if there was nothing to do or the install failed
      */
     private async ensureValidInstallation(): Promise<boolean> {
@@ -437,6 +493,8 @@ export class AutoUpdater {
         this.disposed = true;
         this.scheduler?.dispose();
         this.scheduler = undefined;
+        this.manifestWatcher?.dispose();
+        this.manifestWatcher = undefined;
         this._onDidInstallAnalyzers.dispose();
     }
 }
