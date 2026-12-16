@@ -8,15 +8,109 @@ export interface CodeAnalyzerInfo {
     source: 'default' | 'alcops' | 'thirdparty';
 }
 
+/** The `al.codeAnalyzers` entry of the ALCops Common library (not an analyzer itself). */
+export const COMMON_LIBRARY_SETTING = '${analyzerFolder}ALCops.Common.dll';
+
+/** The code analyzers that ship with the AL Language extension. */
+export const DEFAULT_CODE_ANALYZERS: readonly CodeAnalyzerInfo[] = [
+    {
+        label: 'CodeCop',
+        setting: '${CodeCop}',
+        description: 'AL coding guidelines and best practices',
+        fileName: 'ApplicationCop.dll',
+        source: 'default',
+    },
+    {
+        label: 'UICop',
+        setting: '${UICop}',
+        description: 'Web client customization rules',
+        fileName: 'UICop.dll',
+        source: 'default',
+    },
+    {
+        label: 'PerTenantExtensionCop',
+        setting: '${PerTenantExtensionCop}',
+        description: 'Per-tenant extension installation rules',
+        fileName: 'PerTenantExtensionCop.dll',
+        source: 'default',
+    },
+    {
+        label: 'AppSourceCop',
+        setting: '${AppSourceCop}',
+        description: 'AppSource marketplace publishing requirements',
+        fileName: 'AppSourceCop.dll',
+        source: 'default',
+    },
+];
+
+/**
+ * Parses a raw `al.codeAnalyzers` value: a string array is returned without its non-string
+ * entries, a (legacy) comma-separated string is split and trimmed without empty entries,
+ * anything else gives an empty list.
+ */
+export function parseAnalyzersSetting(raw: unknown): string[] {
+    if (Array.isArray(raw)) {
+        return raw.filter((entry): entry is string => typeof entry === 'string');
+    }
+    if (typeof raw === 'string') {
+        return raw.split(',').map(entry => entry.trim()).filter(entry => entry.length > 0);
+    }
+    return [];
+}
+
+export interface ConfigTargetInput {
+    /** `inspect('codeAnalyzers').workspaceFolderValue !== undefined` */
+    hasWorkspaceFolderValue: boolean;
+    /** `inspect('codeAnalyzers').workspaceValue !== undefined` */
+    hasWorkspaceValue: boolean;
+    /** `workspace.workspaceFolders?.length ?? 0` */
+    workspaceFolderCount: number;
+    /** The active file belongs to one of the workspace folders. */
+    activeFileInWorkspaceFolder: boolean;
+}
+
+export type ConfigTargetName = 'workspaceFolder' | 'workspace' | 'global';
+
+/**
+ * Decides where the analyzer picker writes `al.codeAnalyzers`. The rules, in order:
+ *
+ * 1. A value set in the WorkspaceFolder scope → `workspaceFolder`.
+ * 2. A value set in the Workspace scope → `workspace`.
+ * 3. Not set in either: more than one workspace folder and the active file is inside one
+ *    of them → `workspaceFolder` (the folder of the active file).
+ * 4. At least one workspace folder → `workspace` (in a single-folder workspace this is the
+ *    same `.vscode/settings.json` as the folder).
+ * 5. No workspace → `global` (user settings).
+ *
+ * "Set" means the scope's value is not `undefined`: an empty array counts as set.
+ */
+export function resolveConfigTarget(input: ConfigTargetInput): ConfigTargetName {
+    if (input.hasWorkspaceFolderValue) {
+        return 'workspaceFolder';
+    }
+    if (input.hasWorkspaceValue) {
+        return 'workspace';
+    }
+    if (input.workspaceFolderCount > 1 && input.activeFileInWorkspaceFolder) {
+        return 'workspaceFolder';
+    }
+    if (input.workspaceFolderCount >= 1) {
+        return 'workspace';
+    }
+    return 'global';
+}
+
 /**
  * Manages Code Analyzers discovery and configuration from the manifest
  */
 export class CodeAnalyzersManager {
-    private manifestPath: string;
     private analyzersList: CodeAnalyzerInfo[] = [];
 
-    constructor(analyzerPath: string) {
-        this.manifestPath = analyzerPath;
+    /**
+     * @param analyzersDir The AL extension's analyzers folder, or `null` when it cannot be
+     *   resolved (only the default analyzers are available then).
+     */
+    constructor(private readonly analyzersDir: string | null) {
         this.loadCodeAnalyzers();
     }
 
@@ -24,24 +118,12 @@ export class CodeAnalyzersManager {
      * Load Code Analyzers from the manifest file
      */
     private loadCodeAnalyzers(): void {
-        // Always start with the default AL Code Analyzers
-        const defaultAnalyzers = this.getDefaultCodeAnalyzers();
+        const manifest = this.analyzersDir === null ? null : readManifest(this.analyzersDir);
+        const customAnalyzers = (manifest?.files ?? [])
+            .filter(file => !this.isCommonLibrary(file))
+            .map(file => this.fileNameToCodeAnalyzerInfo(file));
 
-        const manifest = readManifest(this.manifestPath);
-
-        if (!manifest || !manifest.files || manifest.files.length === 0) {
-            this.analyzersList = defaultAnalyzers;
-            return;
-        }
-
-        // Filter out the common library
-        const analyzerFiles = manifest.files.filter(file => !this.isCommonLibrary(file));
-
-        // Convert file names to CodeAnalyzerInfo
-        const customAnalyzers = analyzerFiles.map(file => this.fileNameToCodeAnalyzerInfo(file));
-
-        // Combine default analyzers with custom analyzers from manifest
-        this.analyzersList = [...defaultAnalyzers, ...customAnalyzers];
+        this.analyzersList = [...DEFAULT_CODE_ANALYZERS, ...customAnalyzers];
     }
 
     /**
@@ -70,47 +152,10 @@ export class CodeAnalyzersManager {
     }
 
     /**
-     * Get default Code Analyzers for fallback (if manifest not available)
-     */
-    private getDefaultCodeAnalyzers(): CodeAnalyzerInfo[] {
-        return [
-            {
-                label: 'CodeCop',
-                setting: '${CodeCop}',
-                description: 'AL coding guidelines and best practices',
-                fileName: 'ApplicationCop.dll',
-                source: 'default',
-            },
-            {
-                label: 'UICop',
-                setting: '${UICop}',
-                description: 'Web client customization rules',
-                fileName: 'UICop.dll',
-                source: 'default',
-            },
-            {
-                label: 'PerTenantExtensionCop',
-                setting: '${PerTenantExtensionCop}',
-                description: 'Per-tenant extension installation rules',
-                fileName: 'PerTenantExtensionCop.dll',
-                source: 'default',
-            },
-            {
-                label: 'AppSourceCop',
-                setting: '${AppSourceCop}',
-                description: 'AppSource marketplace publishing requirements',
-                fileName: 'AppSourceCop.dll',
-                source: 'default',
-            }
-        ];
-    }
-
-    /**
      * Reload Code Analyzers from the manifest file.
      * Call this after new analyzers have been downloaded.
      */
     refresh(): void {
-        this.analyzersList = [];
         this.loadCodeAnalyzers();
     }
 
@@ -122,22 +167,14 @@ export class CodeAnalyzersManager {
     }
 
     /**
-     * Get the Common library setting
-     */
-    getCommonLibrarySetting(): string {
-        return '${analyzerFolder}ALCops.Common.dll';
-    }
-
-    /**
      * Discover third-party analyzers from the current al.codeAnalyzers setting.
      * Any entry that is not a known analyzer (defaults, ALCops manifest, Common library)
      * is treated as a third-party analyzer.
      */
     discoverThirdPartyAnalyzers(activeAnalyzers: string[]): CodeAnalyzerInfo[] {
-        const commonLibrary = this.getCommonLibrarySetting();
         const knownSettings = new Set([
             ...this.analyzersList.map(a => a.setting),
-            commonLibrary,
+            COMMON_LIBRARY_SETTING,
         ]);
 
         return activeAnalyzers
@@ -153,7 +190,7 @@ export class CodeAnalyzersManager {
         let label: string;
 
         // Handle ${analyzerFolder}Name.dll format
-        const analyzerFolderMatch = setting.match(/^\$\{analyzerFolder\}(.+)$/);
+        const analyzerFolderMatch = /^\$\{analyzerFolder\}(.+)$/.exec(setting);
         if (analyzerFolderMatch) {
             fileName = analyzerFolderMatch[1];
             label = fileName.replace(/\.dll$/i, '');
@@ -174,56 +211,23 @@ export class CodeAnalyzersManager {
     }
 
     /**
-     * Check if an analyzer is currently enabled in the list
-     */
-    isCodeAnalyzerEnabled(analyzer: CodeAnalyzerInfo, activeAnalyzers: string[]): boolean {
-        return activeAnalyzers.includes(analyzer.setting);
-    }
-
-    /**
-     * Process the new list of selected analyzers and add Common library if needed
-     * Only add Common.dll when custom ALCops (from manifest) are selected
+     * Builds the new `al.codeAnalyzers` list from the picker selection. Every current entry that
+     * is not a known analyzer (defaults, ALCops analyzers, Common library, third-party analyzers)
+     * is kept in its original order, followed by the selected settings. The Common library is
+     * appended once when an ALCops analyzer is selected.
      */
     processSelectedAnalyzers(selectedAnalyzers: CodeAnalyzerInfo[], currentAnalyzers: string[], thirdPartyAnalyzers: CodeAnalyzerInfo[] = []): string[] {
-        const defaultAnalyzers = this.getDefaultCodeAnalyzers();
+        const knownSettings = new Set([
+            ...this.analyzersList.map(a => a.setting),
+            COMMON_LIBRARY_SETTING,
+            ...thirdPartyAnalyzers.map(a => a.setting),
+        ]);
 
-        // Custom analyzers are anything in analyzersList that's not in defaultAnalyzers
-        const customAnalyzers = this.analyzersList.filter(analyzer =>
-            !defaultAnalyzers.some(d => d.setting === analyzer.setting)
-        );
-
-        // Get non-Code Analyzer analyzers (remove ALL known analyzers: default, custom, third-party)
-        const nonCodeAnalyzerAnalyzers = currentAnalyzers.filter(analyzer => {
-            // Remove default AL Code Analyzers
-            const isDefaultAnalyzer = defaultAnalyzers.some(ca => ca.setting === analyzer);
-            // Remove custom Code Analyzers from manifest
-            const isCustomAnalyzer = customAnalyzers.some(ca => ca.setting === analyzer);
-            // Remove common library
-            const isCommonLib = analyzer === this.getCommonLibrarySetting();
-            // Remove third-party analyzers (so deselection actually removes them)
-            const isThirdParty = thirdPartyAnalyzers.some(tp => tp.setting === analyzer);
-
-            // Keep only analyzers that are NOT any of these
-            return !isDefaultAnalyzer && !isCustomAnalyzer && !isCommonLib && !isThirdParty;
-        });
-
-        // Add selected analyzer settings
-        const selectedSettings = selectedAnalyzers.map(analyzer => analyzer.setting);
-
-        // Check if any ALCops analyzer is selected (not third-party)
-        const hasCustomAnalyzerSelected = selectedAnalyzers.some(analyzer =>
-            customAnalyzers.some(custom => custom.setting === analyzer.setting)
-        );
-
-        // Only add the common library if an ALCops analyzer is selected
-        if (hasCustomAnalyzerSelected) {
-            const commonLibrary = this.getCommonLibrarySetting();
-            if (!selectedSettings.includes(commonLibrary)) {
-                selectedSettings.push(commonLibrary);
-            }
+        const result = currentAnalyzers.filter(entry => !knownSettings.has(entry));
+        result.push(...selectedAnalyzers.map(analyzer => analyzer.setting));
+        if (selectedAnalyzers.some(analyzer => analyzer.source === 'alcops')) {
+            result.push(COMMON_LIBRARY_SETTING);
         }
-
-        const result = [...nonCodeAnalyzerAnalyzers, ...selectedSettings];
         return result;
     }
 
@@ -231,8 +235,7 @@ export class CodeAnalyzersManager {
      * Count active Code Analyzers
      */
     countActiveCodeAnalyzers(activeAnalyzers: string[]): number {
-        const commonLibrarySetting = this.getCommonLibrarySetting();
         // Count all active analyzers except the Common library
-        return activeAnalyzers.filter(analyzer => analyzer !== commonLibrarySetting).length;
+        return activeAnalyzers.filter(analyzer => analyzer !== COMMON_LIBRARY_SETTING).length;
     }
 }
