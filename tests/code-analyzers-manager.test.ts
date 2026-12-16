@@ -241,15 +241,17 @@ describe('resolveConfigTarget', () => {
             .toBe('workspace');
     });
 
-    it('counts an empty array as set (the caller tests !== undefined)', () => {
-        const inspected: { workspaceValue?: string[]; workspaceFolderValue?: string[] } = { workspaceValue: [] };
-        expect(resolveConfigTarget({
-            ...noValue,
-            hasWorkspaceFolderValue: inspected.workspaceFolderValue !== undefined,
-            hasWorkspaceValue: inspected.workspaceValue !== undefined,
-            workspaceFolderCount: 2,
-            activeFileInWorkspaceFolder: true,
-        })).toBe('workspace');
+    it('counts an empty string and an empty array as set (the caller tests !== undefined)', () => {
+        for (const value of ['', []] as const) {
+            const inspected: { workspaceValue?: string | readonly string[]; workspaceFolderValue?: string[] } = { workspaceValue: value };
+            expect(resolveConfigTarget({
+                ...noValue,
+                hasWorkspaceFolderValue: inspected.workspaceFolderValue !== undefined,
+                hasWorkspaceValue: inspected.workspaceValue !== undefined,
+                workspaceFolderCount: 2,
+                activeFileInWorkspaceFolder: true,
+            })).toBe('workspace');
+        }
     });
 
     it('uses the folder of the active file in a multi-root workspace', () => {

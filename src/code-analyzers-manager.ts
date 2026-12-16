@@ -82,7 +82,8 @@ export type ConfigTargetName = 'workspaceFolder' | 'workspace' | 'global';
  *    same `.vscode/settings.json` as the folder).
  * 5. No workspace → `global` (user settings).
  *
- * "Set" means the scope's value is not `undefined`: an empty array counts as set.
+ * "Set" means the scope's value is not `undefined`: an empty string (legacy format) and an
+ * empty array both count as set.
  */
 export function resolveConfigTarget(input: ConfigTargetInput): ConfigTargetName {
     if (input.hasWorkspaceFolderValue) {
