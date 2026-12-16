@@ -227,9 +227,21 @@ describe('resolveConfigTarget', () => {
     const noValue: ConfigTargetInput = {
         hasWorkspaceFolderValue: false,
         hasWorkspaceValue: false,
+        hasGlobalValue: false,
         workspaceFolderCount: 0,
         activeFileInWorkspaceFolder: false,
     };
+
+    it('uses the user settings when only a global value exists, whatever the folder count', () => {
+        expect(resolveConfigTarget({ ...noValue, hasGlobalValue: true, workspaceFolderCount: 1 })).toBe('global');
+        expect(resolveConfigTarget({ ...noValue, hasGlobalValue: true, workspaceFolderCount: 2, activeFileInWorkspaceFolder: true }))
+            .toBe('global');
+    });
+
+    it('lets a workspace value win over a global value', () => {
+        expect(resolveConfigTarget({ ...noValue, hasWorkspaceValue: true, hasGlobalValue: true, workspaceFolderCount: 1 }))
+            .toBe('workspace');
+    });
 
     it('uses the workspace folder when a folder value exists', () => {
         expect(resolveConfigTarget({ ...noValue, hasWorkspaceFolderValue: true, hasWorkspaceValue: true, workspaceFolderCount: 1 }))

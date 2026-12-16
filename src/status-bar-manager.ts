@@ -105,6 +105,7 @@ export class StatusBarManager implements vscode.Disposable {
         const target = resolveConfigTarget({
             hasWorkspaceFolderValue: inspected?.workspaceFolderValue !== undefined,
             hasWorkspaceValue: inspected?.workspaceValue !== undefined,
+            hasGlobalValue: inspected?.globalValue !== undefined,
             workspaceFolderCount: vscode.workspace.workspaceFolders?.length ?? 0,
             activeFileInWorkspaceFolder: uri !== undefined && vscode.workspace.getWorkspaceFolder(uri) !== undefined,
         });

@@ -63,6 +63,8 @@ export interface ConfigTargetInput {
     hasWorkspaceFolderValue: boolean;
     /** `inspect('codeAnalyzers').workspaceValue !== undefined` */
     hasWorkspaceValue: boolean;
+    /** `inspect('codeAnalyzers').globalValue !== undefined` */
+    hasGlobalValue: boolean;
     /** `workspace.workspaceFolders?.length ?? 0` */
     workspaceFolderCount: number;
     /** The active file belongs to one of the workspace folders. */
@@ -76,11 +78,13 @@ export type ConfigTargetName = 'workspaceFolder' | 'workspace' | 'global';
  *
  * 1. A value set in the WorkspaceFolder scope → `workspaceFolder`.
  * 2. A value set in the Workspace scope → `workspace`.
- * 3. Not set in either: more than one workspace folder and the active file is inside one
+ * 3. A value set in the Global scope → `global` (the user's list is not copied into the
+ *    workspace).
+ * 4. Not set anywhere: more than one workspace folder and the active file is inside one
  *    of them → `workspaceFolder` (the folder of the active file).
- * 4. At least one workspace folder → `workspace` (in a single-folder workspace this is the
- *    same `.vscode/settings.json` as the folder).
- * 5. No workspace → `global` (user settings).
+ * 5. At least one workspace folder → `workspace` (for a folder opened directly this is its
+ *    `.vscode/settings.json`; for a `.code-workspace` file, that file).
+ * 6. No workspace → `global` (user settings).
  *
  * "Set" means the scope's value is not `undefined`: an empty string (legacy format) and an
  * empty array both count as set.
@@ -91,6 +95,9 @@ export function resolveConfigTarget(input: ConfigTargetInput): ConfigTargetName 
     }
     if (input.hasWorkspaceValue) {
         return 'workspace';
+    }
+    if (input.hasGlobalValue) {
+        return 'global';
     }
     if (input.workspaceFolderCount > 1 && input.activeFileInWorkspaceFolder) {
         return 'workspaceFolder';
