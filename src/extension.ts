@@ -28,7 +28,7 @@ export function activate(context: vscode.ExtensionContext) {
     });
 
     // Initialize status bar manager and wire up the installation event
-    const statusBarManager = new StatusBarManager(context, autoUpdater.onDidInstallAnalyzers);
+    const statusBarManager = new StatusBarManager(autoUpdater.onDidInstallAnalyzers);
 
     // Show progress for long-running "fix all in project/workspace" code actions
     const codeActionProgressTracker = new CodeActionProgressTracker(context);
@@ -51,6 +51,15 @@ export function activate(context: vscode.ExtensionContext) {
         }
     });
 
+    // Register the select code analyzers command (status bar item and quick pick)
+    const selectCodeAnalyzersDisposable = vscode.commands.registerCommand('alcops.selectCodeAnalyzers', async () => {
+        try {
+            await statusBarManager.selectCodeAnalyzers();
+        } catch (error) {
+            log.error('Select code analyzers command failed:', error);
+        }
+    });
+
     // Register the copy version information command
     const copyVersionInfoDisposable = vscode.commands.registerCommand('alcops.copyVersionInfo', async () => {
         try {
@@ -68,6 +77,7 @@ export function activate(context: vscode.ExtensionContext) {
         installLogDisposable,
         checkUpdatesDisposable,
         installDisposable,
+        selectCodeAnalyzersDisposable,
         copyVersionInfoDisposable
     );
 
