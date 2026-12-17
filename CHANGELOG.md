@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) 
 - All installs (command, update check, pending and reinstall at startup) now go through a single install pipeline with a typed outcome ([#96](https://github.com/ALCops/vscode-extension/issues/96))
 - Analyzer DLLs that the AL Language server has locked are now replaced in place: the old files are renamed aside into `.alcops-old` (removed again on a later start) and the new ones copied in, followed by a non-modal "Reload Window" prompt. An install deferred to the next startup by an earlier version is completed once at startup ([#97](https://github.com/ALCops/vscode-extension/issues/97))
 - The analyzer picker and status bar were restructured: the `Select Code Analyzers` command is registered with the other commands, and the selection logic has unit tests ([#102](https://github.com/ALCops/vscode-extension/issues/102))
+- CI also runs the unit tests on Windows, including a test that replaces an analyzer DLL while another process has it loaded, which proves the rename-aside install and its rollback on the platform where files are locked ([#103](https://github.com/ALCops/vscode-extension/issues/103))
 
 ### Fixed
 - ALCops commands are available immediately after activation instead of failing with "command not found" while the startup checks run ([#96](https://github.com/ALCops/vscode-extension/issues/96))
