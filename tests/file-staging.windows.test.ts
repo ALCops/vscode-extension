@@ -104,9 +104,9 @@ describe.runIf(process.platform === 'win32')('file staging against a locked DLL 
         return fs.existsSync(root) ? fs.readdirSync(root) : [];
     }
 
-    /** True while the file is still mapped by the locker: overwriting it fails with EBUSY. */
+    /** True while the file is still mapped by the locker: opening it for writing fails with EBUSY. Changes nothing. */
     function isMapped(filePath: string): boolean {
-        return errorCode(() => fs.writeFileSync(filePath, 'overwrite')) === 'EBUSY';
+        return errorCode(() => fs.closeSync(fs.openSync(filePath, 'r+'))) === 'EBUSY';
     }
 
     /** Real fs calls, recorded as `op:fileName`. */
@@ -151,6 +151,7 @@ describe.runIf(process.platform === 'win32')('file staging against a locked DLL 
         expect(isMapped(path.join(aside, LOCKED))).toBe(true);
         // The new DLL is not locked
         expect(isMapped(path.join(targetDir, LOCKED))).toBe(false);
+        expect(fs.readFileSync(path.join(targetDir, LOCKED))).toEqual(fs.readFileSync(NEW_DLL));
     });
 
     it('restores the locked DLL when a later copy fails', { timeout: TIMEOUT }, () => {
@@ -181,12 +182,12 @@ describe.runIf(process.platform === 'win32')('file staging against a locked DLL 
 
     it('restores the locked DLL when the commit step (manifest write) throws', { timeout: TIMEOUT }, () => {
         const before = snapshot(targetDir);
+        let lockedAtCommit: Buffer | undefined;
 
         const result = stageAndReplaceFiles(sourceDir, targetDir, {
             staleFiles: [STALE],
             commit: () => {
-                // All files are in place at this point, the locked one included
-                expect(fs.readFileSync(path.join(targetDir, LOCKED))).toEqual(fs.readFileSync(NEW_DLL));
+                lockedAtCommit = fs.readFileSync(path.join(targetDir, LOCKED));
                 throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
             },
             fsOps: realFsOps,
@@ -199,6 +200,8 @@ describe.runIf(process.platform === 'win32')('file staging against a locked DLL 
             reason: 'ENOSPC: no space left on device',
             errorCode: 'ENOSPC',
         });
+        // All files were in place when the commit step ran, the new DLL included
+        expect(lockedAtCommit).toEqual(fs.readFileSync(NEW_DLL));
         expect(snapshot(targetDir)).toEqual(before);
         expect(asideDirs()).toEqual([]);
         expect(isMapped(path.join(targetDir, LOCKED))).toBe(true);
