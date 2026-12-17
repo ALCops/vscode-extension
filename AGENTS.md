@@ -86,7 +86,7 @@ On Windows, the AL Language server loads the analyzer DLLs in place (no shadow c
 - **Formatting**: `.editorconfig` sets 4-space indentation and LF line endings (2 spaces for JSON/YAML); `.gitattributes` enforces LF in the repo.
 - **Versioning**: GitVersion with GitHubFlow calculates SemVer from git history. Never manually edit `version` in `package.json`. Branch from `main`, release via `release/*` branches and `v*` tags.
 - **VS Code engine floor**: `engines.vscode` follows the minimum required by the AL Language extension (`ms-dynamics-smb.al`), currently `^1.100.0`. `@types/vscode` is pinned exactly to that version and excluded from Dependabot. Never bump `@types/vscode` on its own; raise both together, and only when the AL extension raises its floor or ALCops needs a newer API. `vsce package` fails if `@types/vscode` exceeds `engines.vscode`.
-- **CI checks before PR**: run `npm run lint && npm run typecheck && npm run unit-test`. CI also runs the unit tests on Windows (`unit-tests-windows` job), so file-locking behaviour is checked there even when you develop on Linux or macOS.
+- **CI checks before PR**: run `npm run lint && npm run typecheck && npm run unit-test` (on Windows, `npm run unit-test` needs PowerShell 7 (`pwsh`) on PATH: the locked-DLL test fails without it). CI also runs the unit tests on Windows (`unit-tests-windows` job), so file-locking behaviour is checked there even when you develop on Linux or macOS.
 - **Changelog**: every PR must update `CHANGELOG.md` under `## [Unreleased]` following [Keep a Changelog](https://keepachangelog.com/en/1.0.0/) format. See [Changelog Rules](#changelog-rules) below for details.
 
 ## Testing

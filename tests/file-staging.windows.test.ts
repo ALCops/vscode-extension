@@ -233,3 +233,22 @@ describe.runIf(process.platform === 'win32')('file staging against a locked DLL 
         expect(fs.readFileSync(path.join(targetDir, LOCKED))).toEqual(fs.readFileSync(NEW_DLL));
     });
 });
+
+describe.runIf(process.platform === 'win32')('DLL locker (Windows)', () => {
+    it('fails when pwsh cannot load the DLL', { timeout: TIMEOUT }, async () => {
+        const missing = path.join(os.tmpdir(), `alcops-staging-win-test-missing-${process.pid}.dll`);
+        expect(fs.existsSync(missing)).toBe(false);
+
+        const error = await startDllLocker(missing).then(
+            async (locker) => {
+                await locker.stop();
+                throw new Error('startDllLocker resolved for a DLL that does not exist');
+            },
+            (reason: unknown) => reason
+        );
+
+        expect(error).toBeInstanceOf(Error);
+        expect((error as Error).message).toMatch(/^pwsh exited \(code 1, /);
+        expect((error as Error).message).toContain('Could not load file or assembly');
+    });
+});

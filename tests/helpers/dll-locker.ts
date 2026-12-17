@@ -19,6 +19,8 @@ const STOP_TIMEOUT_MS = 5_000;
  * keeps the file mapped until its stdin closes (also when the test process dies).
  */
 const LOCK_SCRIPT = [
+    // Without this a failing LoadFrom only writes to stderr and the script still reports LOADED
+    "$ErrorActionPreference = 'Stop'",
     '[Reflection.Assembly]::LoadFrom($env:ALCOPS_LOCK_DLL) | Out-Null',
     "[Console]::Out.WriteLine('LOADED')",
     '[Console]::Out.Flush()',
