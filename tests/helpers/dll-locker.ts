@@ -117,7 +117,8 @@ export function startDllLocker(dllPath: string): Promise<DllLocker> {
                 ? 'pwsh was not found on PATH: PowerShell 7 (pwsh) is required to lock the test DLL'
                 : `Could not start pwsh to lock ${dllPath}: ${String(error)}`);
         });
-        child.once('exit', (code, signal) => {
+        // 'close', not 'exit': stdout and stderr are drained by then, so the message has the pwsh error
+        child.once('close', (code, signal) => {
             fail(`pwsh exited (code ${String(code)}, signal ${String(signal)}) before it loaded ${dllPath}`);
         });
     });
