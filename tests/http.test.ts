@@ -8,12 +8,17 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 vi.mock('vscode', () => ({}));
 
+// Keep the debug traces of every request out of the test output
+vi.mock('../src/logger.js', () => ({
+    log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+}));
+
 const mockHttpsGet = vi.fn();
 vi.mock('https', () => ({
     get: (...args: unknown[]) => mockHttpsGet(...args),
 }));
 
-import { downloadToFile, fetchJson, validateRequestUrl, IDLE_TIMEOUT_MS, MAX_REDIRECTS } from '../src/http.js';
+import { downloadToFile, fetchJson, validateRequestUrl, IDLE_TIMEOUT_MS, MAX_REDIRECTS, RESPONSE_TIMEOUT_MS } from '../src/http.js';
 
 type FakeResponse = PassThrough & { statusCode: number; headers: Record<string, string> };
 type FakeRequest = EventEmitter & {
@@ -73,6 +78,32 @@ function json(body: unknown, headers: Record<string, string> = {}): (cb: HttpsGe
         cb(response);
         response.end(Buffer.from(JSON.stringify(body)));
     };
+}
+
+/**
+ * Make `destroy` behave like Node: emit `error` (when given one) and then `close`, on the next tick.
+ */
+function destroyLikeNode(request: FakeRequest): FakeRequest {
+    request.destroy.mockImplementation((err?: Error) => {
+        process.nextTick(() => {
+            if (err) {
+                request.emit('error', err);
+            }
+            request.emit('close');
+        });
+    });
+    return request;
+}
+
+/** `https.get` that never calls back (a request stuck before a response, e.g. in a proxy agent). */
+function neverRespond(): FakeRequest[] {
+    const requests: FakeRequest[] = [];
+    mockHttpsGet.mockImplementation(() => {
+        const request = destroyLikeNode(createFakeRequest());
+        requests.push(request);
+        return request;
+    });
+    return requests;
 }
 
 const BASE = 'https://api.nuget.org/v3';
@@ -253,6 +284,90 @@ describe('fetchJson', () => {
 
         await expect(result).rejects.toThrow('socket hang up');
     });
+
+    describe('response deadline', () => {
+        beforeEach(() => {
+            vi.useFakeTimers();
+        });
+
+        afterEach(() => {
+            vi.useRealTimers();
+        });
+
+        it('fails and destroys the request when no response arrives in time', async () => {
+            const requests = neverRespond();
+
+            const result = fetchJson(`${BASE}/a.json`, { headers: {} });
+            const assertion = expect(result).rejects.toThrow('Request to api.nuget.org got no response within 30 s');
+            await vi.advanceTimersByTimeAsync(RESPONSE_TIMEOUT_MS - 1);
+            expect(requests[0].destroy).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(1);
+
+            await assertion;
+            expect(requests[0].destroy).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('no response') as unknown }));
+            expect(vi.getTimerCount()).toBe(0);
+        });
+
+        it('does not apply once the headers arrived, even when the body takes much longer', async () => {
+            let response: FakeResponse | undefined;
+            const requests: FakeRequest[] = [];
+            mockHttpsGet.mockImplementation((_url: unknown, _opts: unknown, cb: HttpsGetCallback) => {
+                const request = createFakeRequest();
+                requests.push(request);
+                // The response arrives asynchronously, as in Node
+                setTimeout(() => {
+                    response = createStreamResponse(200);
+                    cb(response);
+                    response.write(Buffer.from('{"a":'));
+                }, 1000);
+                return request;
+            });
+
+            const result = fetchJson(`${BASE}/a.json`, { headers: {} });
+            await vi.advanceTimersByTimeAsync(1000);
+            expect(vi.getTimerCount()).toBe(0);
+            await vi.advanceTimersByTimeAsync(10 * RESPONSE_TIMEOUT_MS);
+            response!.end(Buffer.from('1}'));
+
+            await expect(result).resolves.toEqual({ a: 1 });
+            expect(requests[0].destroy).not.toHaveBeenCalled();
+        });
+
+        it('applies to every redirect hop on its own', async () => {
+            const target = `${BASE}/b.json`;
+            const requests: FakeRequest[] = [];
+            mockHttpsGet.mockImplementation((requestUrl: string, _opts: unknown, cb: HttpsGetCallback) => {
+                const request = destroyLikeNode(createFakeRequest());
+                requests.push(request);
+                if (requestUrl !== target) {
+                    setTimeout(() => cb(createStreamResponse(302, { location: target })), RESPONSE_TIMEOUT_MS - 1000);
+                }
+                return request;
+            });
+
+            const result = fetchJson(`${BASE}/a.json`, { headers: {} });
+            const assertion = expect(result).rejects.toThrow('got no response within 30 s');
+            await vi.advanceTimersByTimeAsync(RESPONSE_TIMEOUT_MS - 1000);
+            expect(requests).toHaveLength(2);
+            await vi.advanceTimersByTimeAsync(RESPONSE_TIMEOUT_MS - 1);
+            expect(requests[1].destroy).not.toHaveBeenCalled();
+            await vi.advanceTimersByTimeAsync(1);
+
+            await assertion;
+            expect(requests[0].destroy).not.toHaveBeenCalled();
+            expect(requests[1].destroy).toHaveBeenCalled();
+        });
+
+        it('is cleared by a request error', async () => {
+            const requests = neverRespond();
+
+            const result = fetchJson(`${BASE}/a.json`, { headers: {} });
+            requests[0].emit('error', new Error('getaddrinfo ENOTFOUND api.nuget.org'));
+
+            await expect(result).rejects.toThrow('ENOTFOUND');
+            expect(vi.getTimerCount()).toBe(0);
+        });
+    });
 });
 
 describe('downloadToFile', () => {
@@ -431,6 +546,64 @@ describe('downloadToFile', () => {
 
         await expect(downloadToFile(url, filePath, { headers: {}, maxBytes: 10 })).rejects.toThrow('larger than the limit of 10 bytes');
         expect(fs.existsSync(filePath)).toBe(false);
+    });
+
+    describe('response deadline', () => {
+        beforeEach(() => {
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+        });
+
+        afterEach(() => {
+            vi.useRealTimers();
+        });
+
+        it('fails, destroys the request and removes the file when no response arrives in time', async () => {
+            const requests = neverRespond();
+
+            const download = downloadToFile(url, filePath, { headers: {}, signal: new AbortController().signal });
+            const assertion = expect(download).rejects.toThrow('Request to api.nuget.org got no response within 30 s');
+            await vi.advanceTimersByTimeAsync(RESPONSE_TIMEOUT_MS);
+
+            await assertion;
+            expect(requests[0].destroy).toHaveBeenCalled();
+            expect(fs.existsSync(filePath)).toBe(false);
+        });
+
+        it('resolves cancelled when cancelled before the deadline, and the deadline never fires', async () => {
+            const requests = neverRespond();
+            const controller = new AbortController();
+
+            const download = downloadToFile(url, filePath, { headers: {}, signal: controller.signal });
+            await vi.advanceTimersByTimeAsync(1000);
+            controller.abort();
+
+            await expect(download).resolves.toBe('cancelled');
+            expect(fs.existsSync(filePath)).toBe(false);
+            expect(vi.getTimerCount()).toBe(0);
+            await vi.advanceTimersByTimeAsync(2 * RESPONSE_TIMEOUT_MS);
+            expect(requests[0].destroy).not.toHaveBeenCalled();
+        });
+
+        it('does not cut off a download that keeps receiving data after the headers', async () => {
+            let response: FakeResponse | undefined;
+            mockHttpsGet.mockImplementation((_url: unknown, _opts: unknown, cb: HttpsGetCallback) => {
+                const request = createFakeRequest();
+                setTimeout(() => {
+                    response = createStreamResponse(200, { 'content-length': '6' });
+                    cb(response);
+                    response.write(Buffer.from('abc'));
+                }, 1000);
+                return request;
+            });
+
+            const download = downloadToFile(url, filePath, { headers: {} });
+            await vi.advanceTimersByTimeAsync(1000);
+            await vi.advanceTimersByTimeAsync(5 * RESPONSE_TIMEOUT_MS);
+            response!.end(Buffer.from('def'));
+
+            await expect(download).resolves.toBe('completed');
+            expect(fs.readFileSync(filePath, 'utf-8')).toBe('abcdef');
+        });
     });
 
     it('fails with a timeout error when the server stops sending and removes the partial file', async () => {

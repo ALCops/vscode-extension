@@ -4,7 +4,6 @@ import * as crypto from 'crypto';
 import * as vscode from 'vscode';
 import { compare, eq, prerelease, valid } from 'semver';
 import { fetchJson } from './http.js';
-import { log } from './logger.js';
 
 /**
  * NuGet client: registration queries, the catalog package hash, the package URL and the
@@ -169,33 +168,31 @@ export async function queryNuGetRegistration(packageId: string): Promise<Registr
  * - stable: Only versions without pre-release suffix (e.g., 1.0.0)
  * - beta: Stable + beta versions (e.g., 1.0.0, 1.0.0-beta.1)
  * - alpha: All versions including alpha pre-releases
+ *
+ * Resolves null only when no published version matches the channel. A network, HTTP or
+ * parse error rejects, so the caller decides how to report it.
  */
 export async function queryLatestVersion(channel: 'stable' | 'beta' | 'alpha'): Promise<string | null> {
-    try {
-        const registrationVersions = await queryNuGetRegistration(PACKAGE_NAME);
+    const registrationVersions = await queryNuGetRegistration(PACKAGE_NAME);
 
-        const filtered = registrationVersions
-            .filter(v => v.listed)
-            .filter(v => isValidPackageVersion(v.version))
-            .filter(v => {
-                const pre = prerelease(v.version);
-                switch (channel) {
-                    case 'stable': return pre === null;
-                    case 'beta': return pre === null || !pre.includes('alpha');
-                    case 'alpha': return true;
-                    default: return false;
-                }
-            });
+    const filtered = registrationVersions
+        .filter(v => v.listed)
+        .filter(v => isValidPackageVersion(v.version))
+        .filter(v => {
+            const pre = prerelease(v.version);
+            switch (channel) {
+                case 'stable': return pre === null;
+                case 'beta': return pre === null || !pre.includes('alpha');
+                case 'alpha': return true;
+                default: return false;
+            }
+        });
 
-        if (filtered.length === 0) {
-            return null;
-        }
-
-        return filtered.sort((a, b) => compare(a.version, b.version)).at(-1)!.version;
-    } catch (error) {
-        log.error('Error querying NuGet for latest version:', error);
+    if (filtered.length === 0) {
         return null;
     }
+
+    return filtered.sort((a, b) => compare(a.version, b.version)).at(-1)!.version;
 }
 
 /** The package hash NuGet publishes in the catalog leaf of a version. */
