@@ -409,7 +409,7 @@ export class AutoUpdater {
      */
     private showLookupError(error: unknown): void {
         const reason = formatError(error).replace(/\.+$/, '');
-        const message = `Could not reach NuGet (api.nuget.org): ${reason}. Check your network or proxy settings.`;
+        const message = `Could not query NuGet (api.nuget.org) for the latest ALCops version: ${reason}. If this keeps happening, check your network or proxy settings.`;
         void vscode.window.showErrorMessage(message, SHOW_LOG).then(
             (choice) => {
                 if (choice === SHOW_LOG) {

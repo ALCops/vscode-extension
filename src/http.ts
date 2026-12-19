@@ -118,7 +118,6 @@ function httpsGetWithRedirects(
         }
         opts.signal?.removeEventListener('abort', clearResponseTimer);
     };
-    opts.signal?.addEventListener('abort', clearResponseTimer, { once: true });
 
     const request = https.get(target.href, { headers: opts.headers, signal: opts.signal }, (response) => {
         clearResponseTimer();
@@ -151,6 +150,8 @@ function httpsGetWithRedirects(
     });
     // Not armed when the response (or an error) already arrived synchronously
     if (!responseDeadlineOver) {
+        // Added only after https.get returned: a synchronous throw must not leak the listener
+        opts.signal?.addEventListener('abort', clearResponseTimer, { once: true });
         responseTimer = setTimeout(() => {
             clearResponseTimer();
             trace('no response within the deadline');

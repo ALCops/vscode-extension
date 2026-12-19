@@ -1063,7 +1063,7 @@ describe('AutoUpdater', () => {
     describe('version lookup', () => {
         const LOOKUP_TITLE = 'Checking for the latest ALCops version...';
         const networkError = new Error('Request to api.nuget.org got no response within 30 s');
-        const nugetMessage = 'Could not reach NuGet (api.nuget.org): Request to api.nuget.org got no response within 30 s. Check your network or proxy settings.';
+        const nugetMessage = 'Could not query NuGet (api.nuget.org) for the latest ALCops version: Request to api.nuget.org got no response within 30 s. If this keeps happening, check your network or proxy settings.';
 
         /** The titles of the progress notifications, in order. */
         function progressTitles(): string[] {
