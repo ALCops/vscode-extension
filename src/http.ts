@@ -162,9 +162,9 @@ function httpsGetWithRedirects(
     }
     trace(`request created (agent: ${agentName(request)})`);
     request.once('socket', (socket: Socket) => {
-        // A reused keep-alive socket is already connected and never emits these events again
+        // An already connected socket (reused keep-alive, or handed over by a proxy agent) never emits these events again
         if (!socket.connecting) {
-            trace('socket assigned (reused connection)');
+            trace('socket assigned (already connected)');
             return;
         }
         trace('socket assigned');
