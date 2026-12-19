@@ -162,6 +162,11 @@ function httpsGetWithRedirects(
     }
     trace(`request created (agent: ${agentName(request)})`);
     request.once('socket', (socket: Socket) => {
+        // A reused keep-alive socket is already connected and never emits these events again
+        if (!socket.connecting) {
+            trace('socket assigned (reused connection)');
+            return;
+        }
         trace('socket assigned');
         socket.once('lookup', (err: Error | null, address: string) => trace(err ? `DNS lookup failed: ${err.message}` : `DNS lookup: ${address}`));
         socket.once('connect', () => trace('TCP connected'));
