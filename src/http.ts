@@ -2,11 +2,26 @@ import type * as http from 'http';
 import * as https from 'https';
 import * as fs from 'fs';
 import * as zlib from 'zlib';
+import type { Socket } from 'net';
 import { formatError } from './utils.js';
+import { log } from './logger.js';
+
+/** Numbers the requests in the debug trace. */
+let requestCounter = 0;
+
+/** The class name of the agent that handles a request (VS Code replaces it for proxy support). */
+function agentName(request: http.ClientRequest): string {
+    const agent = (request as { agent?: unknown }).agent;
+    if (agent === undefined || agent === null || agent === false) {
+        return 'none';
+    }
+    return agent.constructor?.name ?? typeof agent;
+}
 
 /**
  * Hardened HTTPS transport for every outbound request of the extension: https only, a host
- * allowlist checked on every hop, bounded redirects, an idle timeout and response size caps.
+ * allowlist checked on every hop, bounded redirects, a response deadline, an idle timeout and
+ * response size caps. Every request is traced at debug level in the ALCops output channel.
  * Generic on purpose: the NuGet specifics (URLs, User-Agent) live in `nuget.ts`.
  */
 
@@ -18,6 +33,14 @@ export const MAX_REDIRECTS = 5;
 
 /** A request fails when the server sends no data for this long. An idle timeout, not a total deadline. */
 export const IDLE_TIMEOUT_MS = 30_000;
+
+/**
+ * A request fails when its response headers have not arrived this long after it was created.
+ * Covers proxy resolution, DNS, connect, TLS and a server that never answers (the idle timeout
+ * only starts once a socket is assigned). Applies per hop; after the headers only the idle
+ * timeout applies, so a slow but progressing download is never cut off.
+ */
+export const RESPONSE_TIMEOUT_MS = 30_000;
 
 /** The largest JSON response accepted, after gzip decompression. */
 export const MAX_JSON_BYTES = 10 * 1024 * 1024;
@@ -58,7 +81,9 @@ interface RequestOptions {
 /**
  * GET a URL and follow redirects. Every hop is validated with {@link validateRequestUrl}.
  * `onResponse` receives the final (non-redirect) response; `onError` can be called more than
- * once for one request (the timeout, then the destroyed request), so callers settle only once.
+ * once for one request (a timeout, then the destroyed request), so callers settle only once.
+ * Each hop has its own {@link RESPONSE_TIMEOUT_MS} deadline until its headers arrive, then the
+ * {@link IDLE_TIMEOUT_MS} idle timeout.
  */
 function httpsGetWithRedirects(
     url: string,
@@ -75,8 +100,29 @@ function httpsGetWithRedirects(
         return;
     }
 
+    const id = ++requestCounter;
+    const started = Date.now();
+    const trace = (step: string): void => log.debug(`[http #${id} +${Date.now() - started} ms] ${step}`);
+    trace(`GET ${target.href}`);
+
+    // The response deadline, armed as soon as the request is created: unlike the idle timeout
+    // it also covers a request that never gets a socket (for example one stuck in a proxy
+    // agent). Cleared on the response, an error, close or abort.
+    let responseTimer: NodeJS.Timeout | undefined;
+    let responseDeadlineOver = false;
+    const clearResponseTimer = (): void => {
+        responseDeadlineOver = true;
+        if (responseTimer !== undefined) {
+            clearTimeout(responseTimer);
+            responseTimer = undefined;
+        }
+        opts.signal?.removeEventListener('abort', clearResponseTimer);
+    };
+
     const request = https.get(target.href, { headers: opts.headers, signal: opts.signal }, (response) => {
+        clearResponseTimer();
         const status = response.statusCode ?? 0;
+        trace(`response HTTP ${status}`);
         if (!REDIRECT_STATUS_CODES.has(status)) {
             onResponse(response);
             return;
@@ -102,8 +148,41 @@ function httpsGetWithRedirects(
         }
         httpsGetWithRedirects(next, opts, onResponse, onError, redirectsLeft - 1);
     });
-    request.on('error', onError);
+    // Not armed when the response (or an error) already arrived synchronously
+    if (!responseDeadlineOver) {
+        // Added only after https.get returned: a synchronous throw must not leak the listener
+        opts.signal?.addEventListener('abort', clearResponseTimer, { once: true });
+        responseTimer = setTimeout(() => {
+            clearResponseTimer();
+            trace('no response within the deadline');
+            const err = new Error(`Request to ${target.host} got no response within ${RESPONSE_TIMEOUT_MS / 1000} s`);
+            onError(err);
+            request.destroy(err);
+        }, RESPONSE_TIMEOUT_MS);
+    }
+    trace(`request created (agent: ${agentName(request)})`);
+    request.once('socket', (socket: Socket) => {
+        // An already connected socket (reused keep-alive, or handed over by a proxy agent) never emits these events again
+        if (!socket.connecting) {
+            trace('socket assigned (already connected)');
+            return;
+        }
+        trace('socket assigned');
+        socket.once('lookup', (err: Error | null, address: string) => trace(err ? `DNS lookup failed: ${err.message}` : `DNS lookup: ${address}`));
+        socket.once('connect', () => trace('TCP connected'));
+        socket.once('secureConnect', () => trace('TLS connected'));
+    });
+    request.on('error', (err: Error) => {
+        clearResponseTimer();
+        trace(`error: ${err.message}`);
+        onError(err);
+    });
+    request.once('close', () => {
+        clearResponseTimer();
+        trace('request closed');
+    });
     request.setTimeout(IDLE_TIMEOUT_MS, () => {
+        trace('idle timeout');
         const err = new Error(`Request to ${target.host} timed out after ${IDLE_TIMEOUT_MS / 1000} s without data`);
         onError(err);
         request.destroy(err);

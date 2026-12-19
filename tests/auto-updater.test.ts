@@ -4,6 +4,8 @@ import type * as vscode from 'vscode';
 const mocks = vi.hoisted(() => ({
     showInformationMessage: vi.fn(),
     showErrorMessage: vi.fn(),
+    showLog: vi.fn(),
+    logError: vi.fn(),
     /** Global (user) values of the `alcops` settings, keyed relative to the section. */
     config: {} as Record<string, unknown>,
     configListeners: [] as Array<(event: { affectsConfiguration(section: string): boolean }) => void>,
@@ -144,7 +146,8 @@ vi.mock('../src/manifest-watcher.js', async (importOriginal) => {
 });
 
 vi.mock('../src/logger.js', () => ({
-    log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+    log: { info: vi.fn(), warn: vi.fn(), error: mocks.logError, debug: vi.fn() },
+    showLog: mocks.showLog,
 }));
 
 import { AutoUpdater, createInstallProgressReporter } from '../src/auto-updater.js';
@@ -206,6 +209,7 @@ describe('AutoUpdater', () => {
         mocks.downloadALCopsAnalyzers.mockImplementation((version: string) => Promise.resolve({ kind: 'installed', version, reloadRequired: false }));
         mocks.executeCommand.mockResolvedValue(undefined);
         mocks.showInformationMessage.mockResolvedValue(undefined);
+        mocks.showErrorMessage.mockResolvedValue(undefined);
         mocks.cancellation = createFakeCancellation();
         mocks.withProgress.mockImplementation((_options: unknown, task: (progress: unknown, token: unknown) => unknown) =>
             task({ report: mocks.progressReport }, mocks.cancellation.token));
@@ -1053,6 +1057,140 @@ describe('AutoUpdater', () => {
             updater.dispose();
 
             expect(mocks.manifestWatchers[0].dispose).toHaveBeenCalled();
+        });
+    });
+
+    describe('version lookup', () => {
+        const LOOKUP_TITLE = 'Checking for the latest ALCops version...';
+        const networkError = new Error('Request to api.nuget.org got no response within 30 s');
+        const nugetMessage = 'Could not query NuGet (api.nuget.org) for the latest ALCops version: Request to api.nuget.org got no response within 30 s. If this keeps happening, check your network or proxy settings.';
+
+        /** The titles of the progress notifications, in order. */
+        function progressTitles(): string[] {
+            return mocks.withProgress.mock.calls.map(call => (call[0] as { title: string }).title);
+        }
+
+        it('install command looks up the version inside a non-cancellable progress notification', async () => {
+            let lookupInsideProgress = false;
+            mocks.withProgress.mockImplementationOnce((_options: unknown, task: (progress: unknown, token: unknown) => unknown) => {
+                const result = task({ report: mocks.progressReport }, mocks.cancellation.token);
+                lookupInsideProgress = mocks.queryLatestVersion.mock.calls.length === 1;
+                return result;
+            });
+            mocks.queryLatestVersion.mockResolvedValue('2.0.0');
+
+            await updater.installLatestVersion();
+
+            expect(lookupInsideProgress).toBe(true);
+            expect(mocks.withProgress.mock.calls[0][0]).toEqual({ location: 15, title: LOOKUP_TITLE, cancellable: false });
+            expect(progressTitles()).toEqual([LOOKUP_TITLE, 'ALCops v2.0.0']);
+            expect(downloadedVersions()).toEqual(['2.0.0']);
+        });
+
+        it('check for updates command looks up the version inside a progress notification', async () => {
+            mocks.queryLatestVersion.mockResolvedValue('1.0.0');
+
+            await updater.checkUpdatesManually();
+
+            expect(progressTitles()).toEqual([LOOKUP_TITLE]);
+        });
+
+        it('install command shows the NuGet error with the reason and a Show Log button', async () => {
+            mocks.queryLatestVersion.mockRejectedValue(networkError);
+
+            await updater.installLatestVersion();
+
+            expect(mocks.showErrorMessage).toHaveBeenCalledTimes(1);
+            expect(mocks.showErrorMessage).toHaveBeenCalledWith(nugetMessage, 'Show Log');
+            expect(mocks.downloadALCopsAnalyzers).not.toHaveBeenCalled();
+            expect(mocks.logError).toHaveBeenCalled();
+        });
+
+        it('check for updates command shows the NuGet error instead of the generic failure', async () => {
+            mocks.queryLatestVersion.mockRejectedValue(networkError);
+
+            await updater.checkUpdatesManually();
+
+            expect(mocks.showErrorMessage).toHaveBeenCalledTimes(1);
+            expect(mocks.showErrorMessage).toHaveBeenCalledWith(nugetMessage, 'Show Log');
+            expect(versionManager.getLastCheckTime()).toBeUndefined();
+        });
+
+        it('check for updates command keeps the generic error for other failures', async () => {
+            mocks.queryLatestVersion.mockResolvedValue('2.0.0');
+            mocks.showInformationMessage.mockRejectedValueOnce(new Error('prompt failed'));
+
+            await updater.checkUpdatesManually();
+
+            expect(mocks.showErrorMessage).toHaveBeenCalledWith('Failed to check for updates: prompt failed');
+        });
+
+        it('opens the log when Show Log is chosen, without the command waiting for the answer', async () => {
+            let answer: (choice: string | undefined) => void = () => { /* replaced below */ };
+            mocks.showErrorMessage.mockReturnValueOnce(new Promise(resolve => { answer = resolve; }));
+            mocks.queryLatestVersion.mockRejectedValue(networkError);
+
+            await updater.installLatestVersion();
+            expect(mocks.showLog).not.toHaveBeenCalled();
+
+            answer('Show Log');
+            await vi.waitFor(() => expect(mocks.showLog).toHaveBeenCalledTimes(1));
+        });
+
+        it('shows the existing error when no version matches', async () => {
+            mocks.queryLatestVersion.mockResolvedValue(null);
+
+            await updater.installLatestVersion();
+            await updater.checkUpdatesManually();
+
+            expect(mocks.showErrorMessage.mock.calls).toEqual([
+                ['Could not determine latest ALCops version'],
+                ['Could not determine latest ALCops version'],
+            ]);
+        });
+
+        it('startup update check only logs a failed lookup, without progress or a message', async () => {
+            mocks.queryLatestVersion.mockRejectedValue(networkError);
+
+            await expect(updater.performStartupChecks()).resolves.toBeUndefined();
+
+            expect(mocks.queryLatestVersion).toHaveBeenCalledTimes(1);
+            expect(mocks.withProgress).not.toHaveBeenCalled();
+            expect(mocks.showErrorMessage).not.toHaveBeenCalled();
+            expect(mocks.showInformationMessage).not.toHaveBeenCalled();
+            expect(mocks.logError).toHaveBeenCalledWith('Error querying NuGet for latest version:', networkError);
+        });
+
+        it('reinstall only logs a failed lookup', async () => {
+            setInstalled(null);
+            mocks.queryLatestVersion.mockRejectedValue(networkError);
+
+            await expect(updater.performStartupChecks()).resolves.toBeUndefined();
+
+            expect(mocks.downloadALCopsAnalyzers).not.toHaveBeenCalled();
+            expect(mocks.showErrorMessage).not.toHaveBeenCalled();
+            expect(mocks.logError).toHaveBeenCalledWith('Error querying NuGet for latest version:', networkError);
+        });
+
+        it('periodic update check only logs a failed lookup', async () => {
+            vi.useFakeTimers();
+            try {
+                vi.spyOn(Math, 'random').mockReturnValue(0);
+                mocks.queryLatestVersion.mockRejectedValue(networkError);
+                await versionManager.setLastCheckTime();
+                updater.startPeriodicChecks();
+
+                await vi.advanceTimersByTimeAsync(24 * 60 * 60 * 1000 + 1000);
+
+                expect(mocks.queryLatestVersion).toHaveBeenCalledTimes(1);
+                expect(mocks.withProgress).not.toHaveBeenCalled();
+                expect(mocks.showErrorMessage).not.toHaveBeenCalled();
+                expect(mocks.logError).toHaveBeenCalledWith('Error querying NuGet for latest version:', networkError);
+            } finally {
+                updater.dispose();
+                vi.restoreAllMocks();
+                vi.useRealTimers();
+            }
         });
     });
 

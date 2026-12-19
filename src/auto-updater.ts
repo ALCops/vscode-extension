@@ -7,7 +7,7 @@ import { cleanupAsideFolders } from './file-staging.js';
 import { cleanupStaleLockFiles } from './install-lock.js';
 import { getAnalyzersPath, getALExtension } from './al-extension-handler.js';
 import { formatError, showStatusMessage } from './utils.js';
-import { log } from './logger.js';
+import { log, showLog } from './logger.js';
 import { getUpdateSettings, LEGACY_SETTING_IDS, UPDATE_SETTINGS_SECTION } from './settings.js';
 import { UpdateScheduler } from './update-scheduler.js';
 import { ManifestWatcher, snapshotOf, type ManifestSnapshot } from './manifest-watcher.js';
@@ -15,6 +15,7 @@ import { ManifestWatcher, snapshotOf, type ManifestSnapshot } from './manifest-w
 const INSTALL_NOW = 'Install Now';
 const SKIP_VERSION = 'Skip This Version';
 const RELOAD_WINDOW = 'Reload Window';
+const SHOW_LOG = 'Show Log';
 
 /**
  * Result of {@link AutoUpdater.install}: the downloader's outcome (`installed`, `cancelled`
@@ -262,7 +263,9 @@ export class AutoUpdater {
      * Install the latest version from the configured channel (install command)
      */
     async installLatestVersion(): Promise<void> {
+        log.debug('[install command] resolving the latest version...');
         const latestVersion = await this.resolveVersionForCommand();
+        log.debug(`[install command] resolved version: ${latestVersion ?? 'none'}`);
         if (latestVersion) {
             await this.install(latestVersion, { reason: 'install command', interactive: true });
         }
@@ -304,20 +307,25 @@ export class AutoUpdater {
             }
 
             const analyzerPath = getAnalyzersPath();
+            log.debug(`[startup] analyzers folder: ${analyzerPath ?? 'not found'}`);
             if (analyzerPath) {
                 cleanupAsideFolders(analyzerPath);
                 cleanupStaleLockFiles(analyzerPath);
             }
 
+            log.debug('[startup] checking the legacy pending install...');
             if (await this.handleLegacyPendingUpdate()) {
                 return;
             }
 
+            log.debug('[startup] checking the installation...');
             if (await this.ensureValidInstallation()) {
                 return;
             }
 
+            log.debug('[startup] checking for updates...');
             await this.performUpdateCheck({ periodic: false });
+            log.debug('[startup] done');
         } catch (error) {
             log.error('Error during startup checks:', error);
         }
@@ -340,24 +348,76 @@ export class AutoUpdater {
     }
 
     /**
-     * Resolve the latest version from the configured channel
+     * Resolve the latest version from the configured channel.
+     * Resolves null when no version matches; rejects when NuGet could not be queried.
      */
     private async resolveTargetVersion(): Promise<string | null> {
-        return queryLatestVersion(getUpdateSettings().channel);
+        const channel = getUpdateSettings().channel;
+        log.debug(`Querying NuGet for the latest ALCops version (${channel} channel)...`);
+        const version = await queryLatestVersion(channel);
+        log.debug(`NuGet query finished: ${version ?? 'no matching version'}`);
+        return version;
     }
 
     /**
-     * Shared preamble of the commands: require the AL extension, then resolve the latest version.
+     * {@link resolveTargetVersion} for the background checks (startup, periodic): a failed
+     * query is only logged and resolves null. Never rejects.
+     */
+    private async resolveTargetVersionInBackground(): Promise<string | null> {
+        try {
+            return await this.resolveTargetVersion();
+        } catch (error) {
+            log.error('Error querying NuGet for latest version:', error);
+            return null;
+        }
+    }
+
+    /**
+     * Shared preamble of the commands: require the AL extension, then resolve the latest
+     * version inside a progress notification. A failed query shows an error with the reason
+     * and a "Show Log" button; no matching version shows its own error. Never rejects for a
+     * failed query: it resolves null.
      */
     private async resolveVersionForCommand(): Promise<string | null> {
         if (!this.requireALExtension(true)) {
             return null;
         }
-        const latestVersion = await this.resolveTargetVersion();
+        let latestVersion: string | null;
+        try {
+            latestVersion = await vscode.window.withProgress(
+                {
+                    location: vscode.ProgressLocation.Notification,
+                    title: 'Checking for the latest ALCops version...',
+                    cancellable: false,
+                },
+                () => this.resolveTargetVersion()
+            );
+        } catch (error) {
+            log.error('Error querying NuGet for latest version:', error);
+            this.showLookupError(error);
+            return null;
+        }
         if (!latestVersion) {
             void vscode.window.showErrorMessage('Could not determine latest ALCops version');
         }
         return latestVersion;
+    }
+
+    /**
+     * Error for a failed version lookup from a command, with a "Show Log" button. Not awaited:
+     * the command does not wait for the answer, and the choice handler never rejects.
+     */
+    private showLookupError(error: unknown): void {
+        const reason = formatError(error).replace(/\.+$/, '');
+        const message = `Could not query NuGet (api.nuget.org) for the latest ALCops version: ${reason}. If this keeps happening, check your network or proxy settings.`;
+        void vscode.window.showErrorMessage(message, SHOW_LOG).then(
+            (choice) => {
+                if (choice === SHOW_LOG) {
+                    showLog();
+                }
+            },
+            (showError: unknown) => log.warn(`Failed to show the NuGet error: ${formatError(showError)}`)
+        );
     }
 
     /**
@@ -402,9 +462,10 @@ export class AutoUpdater {
         }
 
         const reason = reinstallCheck.reason ?? 'installation invalid';
+        log.debug(`[startup] reinstall needed (${reason}); suggested version: ${reinstallCheck.suggestedVersion ?? 'none'}`);
         const version = reinstallCheck.suggestedVersion
             ?? this.versionManager.getInstalledALCopsVersionFromManifest()
-            ?? await this.resolveTargetVersion();
+            ?? await this.resolveTargetVersionInBackground();
         if (!version) {
             log.error(`Could not determine version to install (${reason})`);
             return false;
@@ -427,7 +488,7 @@ export class AutoUpdater {
         // skip this round. A failed query then waits a full interval.
         await this.versionManager.setLastCheckTime();
 
-        const latestVersion = await this.resolveTargetVersion();
+        const latestVersion = await this.resolveTargetVersionInBackground();
         if (!latestVersion) {
             log.info('Could not determine latest ALCops version');
             return;

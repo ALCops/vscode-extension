@@ -12,6 +12,11 @@ vi.mock('vscode', () => ({
     },
 }));
 
+// Keep the debug traces of every request out of the test output
+vi.mock('../src/logger.js', () => ({
+    log: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+}));
+
 const mockHttpsGet = vi.fn();
 vi.mock('https', () => ({
     get: (...args: unknown[]) => mockHttpsGet(...args),
@@ -322,6 +327,28 @@ describe('queryLatestVersion', () => {
         serve({ [REGISTRATION_URL]: { items: [{ '@id': `${REGISTRATION_URL}#page/0`, items: [leaf('1.0.0'), leaf('v2.0.0')] }] } });
 
         await expect(queryLatestVersion('stable')).resolves.toBe('1.0.0');
+    });
+
+    it('returns null when no version matches the channel', async () => {
+        serve({ [REGISTRATION_URL]: { items: [{ '@id': `${REGISTRATION_URL}#page/0`, items: [leaf('1.0.0-beta.1'), leaf('1.0.0-alpha.1')] }] } });
+
+        await expect(queryLatestVersion('stable')).resolves.toBeNull();
+    });
+
+    it('rejects on a network error instead of returning null', async () => {
+        const request = createFakeRequest();
+        mockHttpsGet.mockReturnValue(request);
+
+        const result = queryLatestVersion('stable');
+        request.emit('error', new Error('getaddrinfo ENOTFOUND api.nuget.org'));
+
+        await expect(result).rejects.toThrow('getaddrinfo ENOTFOUND api.nuget.org');
+    });
+
+    it('rejects on an unexpected response', async () => {
+        serve({ [REGISTRATION_URL]: { unexpected: true } });
+
+        await expect(queryLatestVersion('stable')).rejects.toThrow('Unexpected NuGet registration response');
     });
 });
 
