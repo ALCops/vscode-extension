@@ -69,7 +69,7 @@ The status bar item shows the number of active analyzers. Its tooltip shows the 
 
 ## Updates
 
-ALCops checks NuGet for a new analyzer version at startup and every `alcops.updates.checkInterval` hours while VS Code stays open.
+ALCops checks NuGet for a new analyzer version every `alcops.updates.checkInterval` hours: at startup when the last check is older than that, and then while VS Code stays open.
 
 **Channels** (`alcops.updates.channel`):
 
