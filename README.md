@@ -1,82 +1,142 @@
 # ALCops for VS Code
 
-A Visual Studio Code extension that integrates ALCops analyzers for the AL programming language in Microsoft Dynamics 365 Business Central.
+[![Marketplace version](https://img.shields.io/visual-studio-marketplace/v/arthurvdv.alcops)](https://marketplace.visualstudio.com/items?itemName=arthurvdv.alcops)
+[![Marketplace installs](https://img.shields.io/visual-studio-marketplace/i/arthurvdv.alcops)](https://marketplace.visualstudio.com/items?itemName=arthurvdv.alcops)
+[![Build](https://img.shields.io/github/actions/workflow/status/ALCops/vscode-extension/build-test.yml?branch=main)](https://github.com/ALCops/vscode-extension/actions)
+[![License](https://img.shields.io/github/license/ALCops/vscode-extension)](LICENSE)
+
+This extension installs the ALCops code analyzers for the AL Language extension of Microsoft Dynamics 365 Business Central, keeps them up to date, and lets you choose which analyzers run on your code. You do not download or copy any analyzer files yourself.
+
+Full documentation of the analyzers and their rules: [alcops.dev](https://alcops.dev/).
+
+## What is ALCops
+
+ALCops is a collection of code analyzers for AL. They run inside the AL compiler next to the analyzers from Microsoft (CodeCop, UICop, PerTenantExtensionCop and AppSourceCop) and report their findings in the editor and in the Problems panel.
+
+| Cop | What it checks |
+|-----|----------------|
+| [ApplicationCop](https://alcops.dev/docs/analyzers/applicationcop/) | Correct modeling of Business Central objects: tables, pages, permissions and metadata. |
+| [DocumentationCop](https://alcops.dev/docs/analyzers/documentationcop/) | Documentation in code, such as procedure comments. |
+| [FormattingCop](https://alcops.dev/docs/analyzers/formattingcop/) | Consistent, readable code style. |
+| [LinterCop](https://alcops.dev/docs/analyzers/lintercop/) | Code smells and better implementation patterns for maintainable code. |
+| [PlatformCop](https://alcops.dev/docs/analyzers/platformcop/) | AL language and runtime correctness: patterns that always fail or behave unpredictably. |
+| [TestAutomationCop](https://alcops.dev/docs/analyzers/testautomationcop/) | Structure and correctness of test codeunits and test procedures. |
+
+Browse all rules in the [rules reference](https://alcops.dev/docs/analyzers/).
+
+## Why use this extension
+
+- **No manual setup.** ALCops downloads the analyzers and installs them into the AL Language extension for you, including the build that fits your AL version.
+- **Always current.** New releases are checked for at startup and at a regular interval, on the release channel you choose (stable, beta or alpha). You decide whether updates install automatically, after a prompt, or only on request.
+- **Analyzer picker in the status bar.** Turn the Microsoft, ALCops and third-party analyzers on or off from one list, without editing `al.codeAnalyzers` by hand.
+- **IntelliSense for `alcops.json`.** The rule configuration file is validated against the ALCops schema, with completion while you type.
+- **Progress for "fix all" code actions.** Long-running fixes across a project or workspace show progress and a summary.
+- **Version information in one click.** Copy the versions of the extension, the analyzers, the AL Language extension and VS Code for a bug report.
+- **One install for every window.** All open VS Code windows share the same analyzers, and only one of them installs at a time.
 
 ## Requirements
 
-- **Visual Studio Code**: Version 1.100.0 or later
-- **AL Language Extension**: The official Microsoft AL Language extension for Business Central (version 12.0.875970 or later)
+- Visual Studio Code 1.100.0 or later.
+- The official [AL Language extension](https://marketplace.visualstudio.com/items?itemName=ms-dynamics-smb.al) for Microsoft Dynamics 365 Business Central. ALCops installs the analyzer build that matches the installed AL version, and installs it again when the AL Language extension is updated.
+- Access to `https://api.nuget.org`. The analyzers are downloaded from NuGet, and each download is checked against the hash NuGet publishes before anything is installed.
 
-## Getting Started
+## Quick start
 
-1. Install the ALCops extension from the VS Code Marketplace
-2. The extension will automatically download the ALCops analyzers on first use
-3. Open an AL project in VS Code
-4. Configure analyzer settings in your VS Code workspace settings as needed
+1. Install **ALCops** from the Visual Studio Marketplace.
+2. On the first start, ALCops downloads the latest analyzers from your update channel (stable by default) and installs them into the AL Language extension. A notification shows the progress.
+3. When prompted, reload the window so the AL Language extension loads the analyzers.
+4. Click the ALCops item in the status bar (a search icon with the number of active analyzers), or run **ALCops: Select Code Analyzers** from the Command Palette, and tick the analyzers you want.
 
-## Extension Settings
+   ![ALCops status bar item with the number of active analyzers](images/status-bar.png)
 
-This extension contributes the following settings:
+   ![Analyzer picker with Microsoft, ALCops and third-party analyzers](images/analyzer-picker.png)
 
-* `alcops.automaticUpdates` (boolean): Automatically check for updates when VS Code starts. Updates follow the selected Version Channel. (default: `true`)
-* `alcops.updateNotification` (string): How to handle available updates. Options: `auto-install`, `notify-only`, `manual`. (default: `notify-only`)
-* `alcops.versionChannel` (string): Select which release versions to receive. Options: `stable`, `beta`, `alpha`. (default: `stable`)
-* `alcops.checkUpdateInterval` (number): Hours between automatic update checks. Range: 1-720 hours. (default: `24`)
-* `alcops.showCodeActionProgress` (boolean): Show a progress notification while a "fix all in project/workspace" code action runs, and a summary with a Save All shortcut when it finishes. (default: `true`)
+5. Optional: add an `alcops.json` file to the root of your AL project to configure the rules. IntelliSense helps you write it. See the [configuration guide](https://alcops.dev/docs/getting-started/configuration/).
 
-Configure these settings in your VS Code `settings.json`:
+## Selecting analyzers
+
+The picker lists the analyzers in three groups:
+
+- **Microsoft Code Analyzers**: CodeCop, UICop, PerTenantExtensionCop and AppSourceCop, which ship with the AL Language extension.
+- **ALCops Code Analyzers**: the analyzers of the installed ALCops version.
+- **Third-Party Analyzers**: any other analyzer already listed in your `al.codeAnalyzers` setting. They stay selected unless you untick them.
+
+Your selection is saved in the `al.codeAnalyzers` setting. If that setting already exists in the workspace folder, workspace or user settings, the picker updates it there. Otherwise it is saved in the settings of the workspace folder of the active file (in a multi-root workspace), in the workspace settings when a folder is open, or else in your user settings.
+
+When you select an ALCops analyzer, the picker also adds `ALCops.Common.dll`, a shared library that every ALCops analyzer needs. It is not counted as an analyzer.
+
+The status bar item shows the number of active analyzers. Its tooltip shows the versions of the extension, the analyzers (with the update channel) and the AL Language extension.
+
+## Updates
+
+ALCops checks NuGet for a new analyzer version at startup and every `alcops.updates.checkInterval` hours while VS Code stays open.
+
+**Channels** (`alcops.updates.channel`):
+
+- `stable`: the latest recommended version for production.
+- `beta`: pre-release versions for testing new features.
+- `alpha`: experimental versions with the latest features.
+
+Switching channels installs the latest version of the new channel, which can be a lower version than the one you have.
+
+**Modes** (`alcops.updates.mode`):
+
+- `auto`: download and install a new version automatically.
+- `notify` (default): show a notification with **Install Now** and **Skip This Version**. A skipped version is not offered again by the automatic check; a newer release is.
+- `manual`: no automatic checks. Use the commands below.
+
+**ALCops: Check for Updates** looks for a new version right away and also offers a version you skipped earlier. **ALCops: Install** installs the latest version of your channel.
+
+Every install shows a notification with the download progress. You can cancel during the download, which leaves the installed analyzers unchanged. After an install, ALCops asks you to reload the window so the AL Language extension picks up the new analyzers. Other open windows notice the install and offer a reload as well.
+
+## Settings
+
+| Setting | Default | Description |
+|---------|---------|-------------|
+| `alcops.updates.mode` | `notify` | How updates are handled: `auto`, `notify` or `manual`. |
+| `alcops.updates.channel` | `stable` | Which releases to receive: `stable`, `beta` or `alpha`. |
+| `alcops.updates.checkInterval` | `24` | Hours between automatic update checks (1-720). Not used in `manual` mode. |
+| `alcops.showCodeActionProgress` | `true` | Show progress and a summary for "fix all" code actions. |
+
+The three update settings apply to the whole machine, because one install serves every VS Code window. Set them in your user settings:
 
 ```json
 {
-  "alcops.automaticUpdates": true,
-  "alcops.updateNotification": "notify-only",
-  "alcops.versionChannel": "stable",
-  "alcops.checkUpdateInterval": 24,
+  "alcops.updates.mode": "notify",
+  "alcops.updates.channel": "stable",
+  "alcops.updates.checkInterval": 24,
   "alcops.showCodeActionProgress": true
 }
 ```
 
-## Known Issues
+## Commands
 
-- First-time setup may take a few moments while analyzers are downloaded
-- Some analyzer rules may require specific Business Central versions
+| Command | Description |
+|---------|-------------|
+| `ALCops: Check for Updates` | Check for a new version now and offer to install it, including a version you skipped. |
+| `ALCops: Install` | Install the latest version of the selected channel. |
+| `ALCops: Select Code Analyzers` | Open the analyzer picker (same as clicking the status bar item). |
+| `ALCops: Copy Version Information` | Copy the versions of the extension, analyzers, AL Language extension, VS Code and your OS to the clipboard. |
 
-Please report any issues on the [GitHub repository](https://github.com/ALCops/vscode-extension).
+## Progress for "fix all" code actions
 
-## How It Works
+A "fix all ... in project" or "fix all ... in workspace" code action can run for several minutes on a large codebase, and the AL Language extension shows nothing while it works. ALCops shows a notification while the AL Language server computes the changes, then how many edits are applied to how many files. When it finishes you get a summary with a **Save All** button, because the changed files are left open and unsaved. Turn this off with `alcops.showCodeActionProgress`.
 
-The ALCops extension simplifies analyzer management through an automated lifecycle:
+This relies on undocumented internals of the AL Language extension. If a future AL version changes them, ALCops falls back to the default behaviour without progress. The "ALCops" output channel logs whether the feature is active.
 
-1. **Activation**: When VS Code starts, the extension automatically activates and checks for existing ALCops analyzers in the AL Language extension's analyzers folder (the flat `bin/` folder on AL 18+, `bin/Analyzers` on older versions).
+## Troubleshooting
 
-2. **Version Management**: The extension tracks the currently installed ALCops version and compares it against the available versions based on your selected version channel (stable, beta, or alpha).
-
-3. **Background Monitoring**: Periodically checks for new updates at the interval you specify in `alcops.checkUpdateInterval` (default: 24 hours).
-
-4. **Smart Updates**: Based on your `updateNotification` setting, the extension either:
-   - Automatically downloads and installs updates (`auto-install`)
-   - Notifies you when updates are available (`notify-only`)
-   - Waits for your manual command to update (`manual`)
-
-5. **Installing while AL is running**: The AL Language extension keeps the analyzer files in use, so ALCops moves the old files aside (into `.alcops-old`, cleaned up on a later start) and puts the new ones in place. Reload the window when prompted to activate the new version; other open windows with an AL project need a reload too. Only one window installs at a time, and the other open windows notice the install themselves: they refresh their status bar and offer a reload.
-
-6. **User Control**: You can manually check for updates or trigger installation at any time using the ALCops commands in the VS Code command palette.
-
-### Progress for "fix all" code actions
-
-A "fix all ... in project" or "fix all ... in workspace" code action can run for several minutes on a large codebase, and the AL Language extension shows nothing while it works. ALCops shows a notification while the AL Language server computes the changes (this phase cannot be cancelled and reports no percentage), then how many edits are being applied to how many files. When it finishes you get a summary with a **Save All** button, because the changed files are left open and unsaved. Turn this off with `alcops.showCodeActionProgress`.
-
-This relies on undocumented internals of the AL Language extension. If a future AL version changes them, ALCops silently falls back to the current behaviour (no progress shown); the "ALCops" output channel logs whether the feature is active.
+- **Check the log.** ALCops writes to the "ALCops" output channel (View > Output, then select ALCops). Set its log level to Debug for more detail, including network requests.
+- **The new analyzers are not active after an install.** Reload the window (Developer: Reload Window). The AL Language extension only loads the new analyzers after a reload, in every window with an AL project.
+- **"Could not query NuGet (api.nuget.org) for the latest ALCops version".** ALCops could not reach NuGet. Click **Show Log** to see the reason, and check that your network or proxy allows access to `https://api.nuget.org`.
+- **Reporting a problem.** Run **ALCops: Copy Version Information** and paste the result into your report.
+  - Problems with the extension (installing, updating, the picker): [ALCops/vscode-extension issues](https://github.com/ALCops/vscode-extension/issues).
+  - False positives, rule problems and rule ideas: [ALCops/Analyzers](https://github.com/ALCops/Analyzers).
 
 ## Contributing
 
-Contributions are welcome! Please feel free to submit issues or pull requests to improve the extension.
+Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for the development setup, and the [issue tracker](https://github.com/ALCops/vscode-extension/issues) for open work.
 
 ## License
 
-This extension is licensed under the MIT License. See the LICENSE file for details.
-
-## References
-
-- [ALCops](https://alcops.dev/)
-- [AL Language extension for Microsoft Dynamics 365 Business Central](https://marketplace.visualstudio.com/items?itemName=ms-dynamics-smb.al)
+MIT. See [LICENSE](LICENSE).
