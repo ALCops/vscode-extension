@@ -38,7 +38,7 @@ Browse all rules in the [rules reference](https://alcops.dev/docs/analyzers/).
 
 - Visual Studio Code 1.100.0 or later.
 - The official [AL Language extension](https://marketplace.visualstudio.com/items?itemName=ms-dynamics-smb.al) for Microsoft Dynamics 365 Business Central. ALCops installs the analyzer build that matches the installed AL version, and installs it again when the AL Language extension is updated.
-- Access to `https://api.nuget.org`. The analyzers are downloaded from NuGet, and each download is checked against the hash NuGet publishes before anything is installed.
+- Access to `https://api.nuget.org`. The analyzers are downloaded from NuGet, and each download is checked against the hash NuGet publishes before anything is installed. IntelliSense for `alcops.json` fetches its schema from `https://raw.githubusercontent.com`.
 
 ## Quick start
 
@@ -77,7 +77,7 @@ ALCops checks NuGet for a new analyzer version at startup and every `alcops.upda
 - `beta`: pre-release versions for testing new features.
 - `alpha`: experimental versions with the latest features.
 
-Switching channels installs the latest version of the new channel, which can be a lower version than the one you have.
+After you switch channels, the next update check offers (or, in `auto` mode, installs) the latest version of the new channel, which can be lower than the version you have. In `manual` mode, run **ALCops: Install**.
 
 **Modes** (`alcops.updates.mode`):
 
@@ -87,7 +87,7 @@ Switching channels installs the latest version of the new channel, which can be 
 
 **ALCops: Check for Updates** looks for a new version right away and also offers a version you skipped earlier. **ALCops: Install** installs the latest version of your channel.
 
-Every install shows a notification with the download progress. You can cancel during the download, which leaves the installed analyzers unchanged. After an install, ALCops asks you to reload the window so the AL Language extension picks up the new analyzers. Other open windows notice the install and offer a reload as well.
+Every install shows a notification with the download progress. You can cancel during the download, which leaves the installed analyzers unchanged. After an install, ALCops asks you to reload the window so the AL Language extension picks up the new analyzers. Other open windows notice the install and offer a reload as well. Windows where the AL Language extension is not active only show a short status bar message.
 
 ## Settings
 
