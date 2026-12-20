@@ -1,8 +1,8 @@
 # ALCops for VS Code
 
-[![Marketplace version](https://img.shields.io/visual-studio-marketplace/v/arthurvdv.alcops)](https://marketplace.visualstudio.com/items?itemName=arthurvdv.alcops)
-[![Marketplace installs](https://img.shields.io/visual-studio-marketplace/i/arthurvdv.alcops)](https://marketplace.visualstudio.com/items?itemName=arthurvdv.alcops)
-[![Build](https://img.shields.io/github/actions/workflow/status/ALCops/vscode-extension/build-test.yml?branch=main)](https://github.com/ALCops/vscode-extension/actions)
+[![Marketplace version](https://vsmarketplacebadges.dev/version-short/arthurvdv.alcops.svg)](https://marketplace.visualstudio.com/items?itemName=arthurvdv.alcops)
+[![Marketplace installs](https://vsmarketplacebadges.dev/installs/arthurvdv.alcops.svg)](https://marketplace.visualstudio.com/items?itemName=arthurvdv.alcops)
+[![Build](https://github.com/ALCops/vscode-extension/actions/workflows/build-and-release.yml/badge.svg)](https://github.com/ALCops/vscode-extension/actions/workflows/build-and-release.yml)
 [![License](https://img.shields.io/github/license/ALCops/vscode-extension)](LICENSE)
 
 This extension installs the ALCops code analyzers for the AL Language extension of Microsoft Dynamics 365 Business Central, keeps them up to date, and lets you choose which analyzers run on your code. You do not download or copy any analyzer files yourself.
