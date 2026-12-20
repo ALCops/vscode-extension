@@ -44,7 +44,7 @@ Browse all rules in the [rules reference](https://alcops.dev/docs/analyzers/).
 
 1. Install **ALCops** from the Visual Studio Marketplace.
 2. On the first start, ALCops downloads the latest analyzers from your update channel (stable by default) and installs them into the AL Language extension. A notification shows the progress.
-3. When prompted, reload the window so the AL Language extension loads the analyzers.
+3. If ALCops asks you to reload the window, do so: the AL Language extension only loads the analyzers after a reload.
 4. Click the ALCops item in the status bar (a search icon with the number of active analyzers), or run **ALCops: Select Code Analyzers** from the Command Palette, and tick the analyzers you want.
 
    ![ALCops status bar item with the number of active analyzers](images/status-bar.png)
@@ -77,7 +77,7 @@ ALCops checks NuGet for a new analyzer version at startup and every `alcops.upda
 - `beta`: pre-release versions for testing new features.
 - `alpha`: experimental versions with the latest features.
 
-After you switch channels, the next update check offers (or, in `auto` mode, installs) the latest version of the new channel, which can be lower than the version you have. In `manual` mode, run **ALCops: Install**.
+After you switch channels, the next update check offers (or, in `auto` mode, installs) the latest version of the new channel, which can be lower than the version you have. In `manual` mode, run **ALCops: Install** to get the latest version of the new channel.
 
 **Modes** (`alcops.updates.mode`):
 
@@ -98,7 +98,7 @@ Every install shows a notification with the download progress. You can cancel du
 | `alcops.updates.checkInterval` | `24` | Hours between automatic update checks (1-720). Not used in `manual` mode. |
 | `alcops.showCodeActionProgress` | `true` | Show progress and a summary for "fix all" code actions. |
 
-The three update settings apply to the whole machine, because one install serves every VS Code window. Set them in your user settings:
+The three update settings apply to every VS Code window and can only be set in your user settings, because one install serves every window. `alcops.showCodeActionProgress` can also be set per workspace. Example user settings:
 
 ```json
 {
