@@ -2,7 +2,7 @@
 
 ALCops helps you write, maintain and review AL code for Microsoft Dynamics 365 Business Central in Visual Studio Code. A collection of analyzers identifies potential issues, enforces coding standards and highlights opportunities to improve code quality from runtime errors to maintainability.
 
-![ALCops reports PC0003 for a filter operator in SetRange and fixes it with a Quick Fix](images/hero.gif)
+![ALCops reports PC0035 for a CalcFields call inside a loop and moves it to SetAutoCalcFields with a Quick Fix](images/hero.gif)
 
 <p align="center">
   <strong>You write the code, we write the rules.</strong>
@@ -31,7 +31,7 @@ Every analyzer asks one question about your code, and you switch each one on or 
 
 | Analyzer | Asks | For example |
 |----------|------|-------------|
-| [PlatformCop](https://alcops.dev/docs/analyzers/platformcop/) | Does it work? | [PC0003](https://alcops.dev/docs/analyzers/platformcop/pc0003/): a filter operator in `SetRange` is matched literally. |
+| [PlatformCop](https://alcops.dev/docs/analyzers/platformcop/) | Does it work? | [PC0035](https://alcops.dev/docs/analyzers/platformcop/pc0035/): `CalcFields` inside a loop runs one extra query per record. |
 | [ApplicationCop](https://alcops.dev/docs/analyzers/applicationcop/) | Does it fit Business Central? | [AC0002](https://alcops.dev/docs/analyzers/applicationcop/ac0002/): a single-field primary key without `NotBlank` accepts an empty key. |
 | [LinterCop](https://alcops.dev/docs/analyzers/lintercop/) | Is it maintainable? | [LC0090](https://alcops.dev/docs/analyzers/lintercop/lc0090/): cognitive complexity above the threshold. |
 | [DocumentationCop](https://alcops.dev/docs/analyzers/documentationcop/) | Is it explained? | [DC0001](https://alcops.dev/docs/analyzers/documentationcop/dc0001/): a `Commit` without a comment that explains why. |
