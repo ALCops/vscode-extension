@@ -1,7 +1,7 @@
 {
   "name": "alcops",
   "displayName": "ALCops",
-  "description": "Code Analyzers for AL programming language of Microsoft Dynamics 365 Business Central",
+  "description": "Code analyzers for AL programming language of Microsoft Dynamics 365 Business Central",
   "version": "1.0.0",
   "icon": "icon.png",
   "publisher": "arthurvdv",
@@ -21,11 +21,18 @@
   "keywords": [
     "AL",
     "ALCops",
+    "business central",
+    "dynamics 365 business central",
+    "dynamics 365",
+    "AL language",
+    "BC",
+    "msdyn365bc",
+    "linter",
+    "lintercop",
+    "code analyzer",
     "analyzer",
-    "business-central",
-    "dynamics-365",
-    "al-language",
-    "code-quality"
+    "code analysis",
+    "static analysis"
   ],
   "engines": {
     "vscode": "^1.100.0"
